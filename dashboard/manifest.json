@@ -1,0 +1,8 @@
+{
+  "name": "staff-runway",
+  "label": "Runway",
+  "description": "Private coordinator view and project idea intake",
+  "version": "1.1.0-rc.5",
+  "tab": {"hidden": true},
+  "api": "plugin_api.py"
+}

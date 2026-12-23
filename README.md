@@ -8,10 +8,10 @@ Say two projects need the same reviewer. Runway keeps the second review on hold 
 
 ## Try it without a live board
 
-The tests run locally with Python 3.10+, SQLite and POSIX file locks. No model or third-party Python packages required.
+The tests run locally with Python 3.10+, SQLite and POSIX file locks. No model required. The full Desktop tests use the Hermes host FastAPI and TestClient dependencies. See DESKTOP.md.
 
 ```bash
-git clone --branch v1.1.0-rc.4 https://github.com/gleichsnerd/runway.git
+git clone --branch v1.1.0-rc.5 https://github.com/gleichsnerd/runway.git
 cd runway
 python3 -B -m unittest -q
 python3 -B upgrade_doctor.py < upgrade.example.json
@@ -29,4 +29,4 @@ Look for workers with competing assignments, tasks without owners and queues abo
 
 **Existing installs:** The repository is now `runway`. The plugin ID and configuration directory remain `staff-runway`.
 
-**v1.1.0-rc.4 prerelease:** [Upgrade Doctor and planner integration](UPGRADE_DOCTOR.md) check selected instructions and provide planning decisions without editing policy or creating tasks. The example checks synthetic input only.
+**v1.1.0-rc.5 prerelease:** An optional [Desktop page and persistent idea intake](DESKTOP.md) show one project's snapshot and record ideas for the planner without approving work. [Upgrade Doctor and planner integration](UPGRADE_DOCTOR.md) check selected instructions and provide planning decisions without editing policy or creating tasks. The examples check synthetic input only.

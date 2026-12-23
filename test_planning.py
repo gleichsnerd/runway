@@ -24,6 +24,11 @@ class Planning(unittest.TestCase):
             plugin.register(host)
             commands = {call.args[0]: call.args[-1] for call in host.register_cli_command.call_args_list}
             self.assertIn('runway-upgrade-doctor', commands)
+            self.assertIn('runway-intake', commands)
+            self.assertIn('runway-preview', commands)
+            snapshot = json.loads((HERE / 'upgrade.example.json').read_text())
+            self.assertEqual(snapshot['version'], '1.1.0-rc.5')
+            self.assertEqual(plugin.upgrade_doctor.inspect(snapshot), [])
             self.assertIs(commands['runway-upgrade-doctor'], plugin.upgrade_doctor.run)
 
     def test_upgrade(self):

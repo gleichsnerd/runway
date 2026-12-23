@@ -2,7 +2,7 @@
 
 # ruff: noqa: N999 -- Hermes loads this package by its hyphenated plugin slug.
 
-from . import advice_cli, runway, upgrade_doctor
+from . import advice_cli, intake, rc5, runway, upgrade_doctor
 
 
 def completed(board=None, **_):
@@ -11,7 +11,19 @@ def completed(board=None, **_):
         (root / "completion").touch(mode=0o600)
 
 
+def setup_preview(parser):
+    parser.description = 'Read a single synthetic workflow snapshot from stdin (64 KiB).'
+
+
+def preview(_args):
+    status = rc5.main()
+    if status:
+        raise SystemExit(status)
+
+
 def register(ctx):
+    intake.register(ctx)
+    ctx.register_cli_command('runway-preview', 'Preview a workflow without applying it', setup_preview, preview)
     ctx.register_cli_command(
         "runway-upgrade-doctor",
         "Check a selected upgrade snapshot from stdin without changing policy",
