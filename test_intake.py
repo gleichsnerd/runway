@@ -58,6 +58,26 @@ class Intake(unittest.TestCase):
         for n, bad in enumerate(('a\u200b', 'a\ue000', 'a\ufffe', 'a\ufdd0', 'a\u00a0b')):
             self.call('submit', self.idea | {'item': f'bad{n}', 'need': bad}, 2)
 
+    def test_desktop_optional(self):
+        # Without the Hermes host (FastAPI, hermes_constants), the Desktop tests skip, not error.
+        here = Path(__file__).resolve().parent
+        package = here.name != 'candidate'
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('fastapi', 'hermes_constants'):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / '__init__.py').write_text('raise ImportError("absent host")\n')
+            # Discovery is what README's `python3 -B -m unittest -q` uses; it reports SkipTest as a skip.
+            # The private candidate/ tree is a namespace dir, so check the import there instead.
+            command = (['-m', 'unittest', 'discover', '-v', '-s', '.', '-p', 'test_desktop.py'] if package else
+                       ['-c', 'import unittest\ntry:\n import candidate.test_desktop\nexcept unittest.SkipTest as e:\n'
+                              ' import sys; sys.stderr.write(f"skipped {e}\\n")'])
+            proc = subprocess.run([sys.executable, '-B', *command],
+                                  cwd=here if package else here.parent, capture_output=True, text=True,
+                                  env={'PYTHONPATH': tmp, 'PATH': '/usr/bin:/bin'})
+        self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
+        self.assertIn('skipped', proc.stderr)
+        self.assertIn('Hermes host', proc.stderr)
+
     def test_changed_record(self):
         result = self.call('submit', self.idea)
         path = self.root / 'items' / (result['key']+'.json')

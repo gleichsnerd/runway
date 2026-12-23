@@ -6,9 +6,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from dashboard import plugin_api as api
+try:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from dashboard import plugin_api as api
+except ImportError as missing:
+    # Optional: the Desktop API needs the Hermes host (FastAPI, test client, hermes_constants).
+    raise unittest.SkipTest(f'Desktop API tests need the Hermes host: {missing}') from None
 
 
 class Screen(unittest.TestCase):
