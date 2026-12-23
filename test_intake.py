@@ -59,24 +59,44 @@ class Intake(unittest.TestCase):
             self.call('submit', self.idea | {'item': f'bad{n}', 'need': bad}, 2)
 
     def test_desktop_optional(self):
-        # Without the Hermes host (FastAPI, hermes_constants), the Desktop tests skip, not error.
+        # Without the Hermes host the Desktop tests skip, not error. -S drops site-packages, where
+        # the host lives, so the host modules are genuinely absent rather than stubbed.
         here = Path(__file__).resolve().parent
         package = here.name != 'candidate'
+        bare = {'PATH': '/usr/bin:/bin'}
+        probe = subprocess.run([sys.executable, '-S', '-c', 'import importlib.util as u;'
+                                'print(any(u.find_spec(m) for m in ("fastapi","httpx","hermes_constants")))'],
+                               capture_output=True, text=True, env=bare)
+        if probe.stdout.strip() != 'False':
+            self.skipTest('host modules are importable without site-packages')
+        for command in (['discover', '-v', '-s', '.', '-p', 'test_desktop.py'], ['-v', 'test_desktop']):
+            if not package:  # the private candidate/ tree is a namespace dir; load it by name
+                command = ['-v', 'candidate.test_desktop']
+            proc = subprocess.run([sys.executable, '-S', '-B', '-m', 'unittest', *command],
+                                  cwd=here if package else here.parent, capture_output=True, text=True, env=bare)
+            self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
+            self.assertIn('skipped', proc.stderr)
+            self.assertIn('Hermes host', proc.stderr)
+
+    def test_desktop_bug_still_fails(self):
+        # With the host present, an ImportError inside plugin_api is a failure, never a skip.
+        here = Path(__file__).resolve().parent
+        package = here.name != 'candidate'
+        import importlib.util as u
+        if not all(u.find_spec(m) for m in ('fastapi', 'httpx', 'hermes_constants')):
+            self.skipTest('Hermes host absent')
+        import shutil
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ('fastapi', 'hermes_constants'):
-                (Path(tmp) / name).mkdir()
-                (Path(tmp) / name / '__init__.py').write_text('raise ImportError("absent host")\n')
-            # Discovery is what README's `python3 -B -m unittest -q` uses; it reports SkipTest as a skip.
-            # The private candidate/ tree is a namespace dir, so check the import there instead.
-            command = (['-m', 'unittest', 'discover', '-v', '-s', '.', '-p', 'test_desktop.py'] if package else
-                       ['-c', 'import unittest\ntry:\n import candidate.test_desktop\nexcept unittest.SkipTest as e:\n'
-                              ' import sys; sys.stderr.write(f"skipped {e}\\n")'])
-            proc = subprocess.run([sys.executable, '-B', *command],
-                                  cwd=here if package else here.parent, capture_output=True, text=True,
-                                  env={'PYTHONPATH': tmp, 'PATH': '/usr/bin:/bin'})
-        self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
-        self.assertIn('skipped', proc.stderr)
-        self.assertIn('Hermes host', proc.stderr)
+            copy = Path(tmp) / ('pkg' if package else 'candidate')
+            shutil.copytree(here, copy, ignore=shutil.ignore_patterns('__pycache__', 'private'))
+            api = copy / 'dashboard' / 'plugin_api.py'
+            api.write_text(api.read_text().replace('import time\n', 'import time\nimport jsonn\n', 1))
+            command = (['discover', '-s', '.', '-p', 'test_desktop.py'] if package else ['candidate.test_desktop'])
+            proc = subprocess.run([sys.executable, '-B', '-m', 'unittest', *command],
+                                  cwd=copy if package else tmp, capture_output=True, text=True)
+        self.assertNotEqual(proc.returncode, 0, proc.stderr[-800:])
+        self.assertIn('jsonn', proc.stderr)
+        self.assertNotIn('skipped', proc.stderr)
 
     def test_changed_record(self):
         result = self.call('submit', self.idea)

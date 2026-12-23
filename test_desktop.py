@@ -6,15 +6,18 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-try:
+from importlib.util import find_spec
+
+# Optional: the Desktop API needs the Hermes host. Skip only when a host module is absent;
+# any import failure inside plugin_api itself must still error.
+HOST = all(find_spec(name) for name in ('fastapi', 'httpx', 'hermes_constants'))
+if HOST:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from dashboard import plugin_api as api
-except ImportError as missing:
-    # Optional: the Desktop API needs the Hermes host (FastAPI, test client, hermes_constants).
-    raise unittest.SkipTest(f'Desktop API tests need the Hermes host: {missing}') from None
 
 
+@unittest.skipUnless(HOST, 'Desktop API tests need the Hermes host (fastapi, httpx, hermes_constants)')
 class Screen(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
