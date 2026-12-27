@@ -23,10 +23,11 @@ const muted = text => el('div',{className:'dim'},text)
 const freshId = () => crypto.randomUUID().replaceAll('-','')
 // Same whitespace set as Python str.split and the same character rule as intake.acceptable():
 // stable bad categories and noncharacters are hidden; unassigned code points are allowed, so
-// a browser and server on different Unicode versions agree except for newly assigned Cf.
-const SPACE = /[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/
+// Unicode versions can disagree on newly assigned formatting or separator characters.
+// Python also treats the four ASCII information separators as whitespace.
+const SPACE = /[\p{White_Space}\u001c-\u001f]+/u
 const tidy = text => text.split(SPACE).filter(Boolean).join(' ')
-const hidden = text => /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/u.test(text) ||
+const hidden = text => /[\p{Cc}\p{Cf}\p{Cs}\p{Co}]/u.test(text) ||
   [...text].some(c => { const p = c.codePointAt(0); return (p >= 0xfdd0 && p <= 0xfdef) || (p & 0xfffe) === 0xfffe })
 // The host throws httpStatusError: statusCode plus the message "<status>: <body>". Over Electron
 // IPC only the message may survive, so read the status and FastAPI detail from it as a fallback.

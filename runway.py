@@ -209,10 +209,56 @@ def report(cfg, root, now=None):
     return assess(cfg, root)[0]
 
 
+def checked_cli(cfg, board):
+    """Only the coordinator's local Hermes binary can perform board writes."""
+    base = Path.home()
+    cli = base / '.local' / 'bin' / 'hermes'
+    if cfg.get('cli') != str(cli) or not cli.is_file() or not os.access(cli, os.X_OK):
+        raise ValueError('Expected the local Hermes executable')
+    for path in (base, cli.parent.parent, cli.parent, cli):
+        info = path.lstat()
+        if path.is_symlink() or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+            raise ValueError('Untrusted Hermes executable or directory')
+    if cfg['boards'].get(board, {}).get('release') is not True:
+        raise ValueError('Board is not enabled for release')
+    if not re.fullmatch('[a-z0-9][a-z0-9_-]{0,63}', board):
+        raise ValueError('Expected a canonical board slug')
+    if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', cfg['coordinator']):
+        raise ValueError('Invalid coordinator')
+    if any(os.environ.get(k) for k in ('HERMES_KANBAN_DB', 'HERMES_KANBAN_TASK', 'HERMES_KANBAN_BOARD')):
+        raise ValueError('Worker or pinned board context')
+    # Standard local named boards only. Listing boards opens unrelated databases.
+    root = base / '.hermes'
+    profile = cfg['coordinator']
+    if (os.environ.get('HERMES_KANBAN_HOME') or board == 'default'
+            or os.environ.get('HERMES_PROFILE') not in (None, '', profile)
+            or os.environ.get('HERMES_HOME') not in (None, str(root), str(root / 'profiles' / profile))):
+        raise ValueError('Unsupported home or profile')
+    folder = root / 'kanban' / 'boards' / board
+    db, meta = folder / 'kanban.db', folder / 'board.json'
+    spec = cfg['boards'][board]
+    workspace = Path(spec['workspace'])
+    if not workspace.is_absolute() or not workspace.is_dir() or str(workspace.resolve()) != spec['workspace']:
+        raise ValueError('Expected an existing canonical workspace directory')
+    if (spec['db'] != str(db) or db.resolve() != db or not db.is_file()
+            or not meta.is_file() or meta.is_symlink()):
+        raise ValueError('Board destination mismatch')
+    row = json.loads(meta.read_text(encoding='utf-8-sig'))
+    if (not isinstance(row, dict) or row.get('archived', False) is not False
+            or row.get('slug', board) != board or not spec['project']
+            or row.get('project_id') not in (None, spec['project'])
+            or row.get('project_profile') not in (None, profile)
+            or row.get('default_workdir') not in (None, spec['workspace'])):
+        raise ValueError('Board metadata mismatch')
+    return str(cli)
+
+
 def release(cfg, pin):
+    if not re.fullmatch('t_[a-f0-9]{8,64}', pin['task']):
+        raise ValueError('Invalid task')
     subprocess.run(
         [
-            cfg["cli"],
+            checked_cli(cfg, pin['board']),
             "-p",
             cfg["coordinator"],
             "kanban",
@@ -232,7 +278,11 @@ def release(cfg, pin):
 
 def plan(cfg, root, board, stamp):
     """Only create the fixed read-only planning brief, never execute its proposals."""
+    cli = checked_cli(cfg, board)
     spec = cfg["boards"][board]
+    for name in (cfg['planner'], spec['project']):
+        if not re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]*', name):
+            raise ValueError('Invalid planning argument')
     title = "[runway] Plan the next approved handoffs · " + str(int(stamp))
     body = (
         "Read the workspace rules. Planning only for this board. "
@@ -244,7 +294,7 @@ def plan(cfg, root, board, stamp):
         "hardware, live records, services or external calls. No public update."
     )
     cmd = [
-        cfg["cli"],
+        cli,
         "-p",
         cfg["coordinator"],
         "kanban",

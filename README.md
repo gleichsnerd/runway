@@ -11,8 +11,14 @@ Say two projects need the same reviewer. Runway keeps the second review on hold 
 The tests run locally with Python 3.10+, SQLite and POSIX file locks. No model required. The full Desktop tests use the Hermes host FastAPI and TestClient dependencies. See DESKTOP.md.
 
 ```bash
-git clone --branch v1.1.0-rc.5 https://github.com/gleichsnerd/runway.git
-cd runway
+# From the source checkout, compare this hash with the independently reviewed release commit before running tests.
+git rev-parse HEAD
+git status --porcelain
+```
+
+Stop if the hash differs or any changes are listed. Use a disposable environment for the test suite.
+
+```bash
 python3 -B -m unittest -q
 python3 -B upgrade_doctor.py < upgrade.example.json
 ```

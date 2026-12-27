@@ -2,20 +2,24 @@
 
 ## Install
 
+Run `python3 -B build_runtime.py NEW_DIRECTORY` from the reviewed source to stage just the plugin, Desktop assets, license and operator guides. Keep tests, release tools and scheduler launchers in the source checkout. Scan the staged directory before installing. Desktop normalizes whitespace before validation; raw intake expects single-line text.
+
+Board writes support a single trusted local operator using named boards under `~/.hermes/kanban/boards`. The controller checks only the target's local path and board.json for conflicts. Worker contexts, board overrides and nonstandard roots are unsupported. This check does not lock a database across processes. Before restoring, replacing, migrating or remapping a board, pause the controller and planning jobs, let in-flight writes finish, then verify project, workspace, ownership, holds and reserves before resuming. Do not use unattended writes where others can replace boards concurrently.
+
 These instructions cover `v1.1.0-rc.5`. Start in the [Runway checkout](README.md#try-it-without-a-live-board) with Hermes Agent, Kanban and plugin CLI support. Choose **one** coordinator. This example uses an existing named profile `lead` and the standard profile layout. Adjust both variables for your machine. Use a fresh plugin directory. Back up existing installations rather than copying over them. Run the [upgrade preflight](UPGRADE_DOCTOR.md) before promotion.
 
 ```bash
 PROFILE=lead
 ROOT="$HOME/.hermes/profiles/$PROFILE"
 umask 077
-mkdir -p "$ROOT/plugins/staff-runway" "$ROOT/staff-runway" "$ROOT/scripts"
-cp -n plugin.yaml __init__.py runway.py adviser.py advice_cli.py intake.py rc5.py upgrade_doctor.py staff_runway_brief.py "$ROOT/plugins/staff-runway/"
-cp -n DESKTOP.md ADVICE.md UPGRADE_DOCTOR.md advice.example.json upgrade.example.json "$ROOT/plugins/staff-runway/"
+set -e
+mkdir -p "$ROOT/plugins" "$ROOT/staff-runway" "$ROOT/scripts"
+python3 -B build_runtime.py "$ROOT/plugins/staff-runway"
+# Launchers and examples come from the full reviewed source, not the plugin directory.
 cp -n staff_runway_tick.py staff_runway_brief.py "$ROOT/scripts/"
 cp -n config.example.json "$ROOT/staff-runway/config.json"
 hermes -p "$PROFILE" plugins doctor --ci "$ROOT/plugins/staff-runway"
 hermes -p "$PROFILE" plugins enable staff-runway --no-allow-tool-override
-hermes -p "$PROFILE" kanban boards list
 ```
 
 Edit `$ROOT/staff-runway/config.json` before continuing. Replace every example path and identifier. Use absolute paths, not `~`. Keep `release` false while checking your setup.
@@ -30,7 +34,11 @@ Edit `$ROOT/staff-runway/config.json` before continuing. Replace every example p
 
 Run `hermes -p "$PROFILE" runway status` for a read-only check. Look for `unowned` tasks and `invalid` reserves. Under `staff`, `running` means claimed, `ready` means waiting for dispatch, and `next` counts a single unambiguous chain of same-owner successors plus valid reserves. A fork or competing assignments can produce `collision-risk`; concurrent claims produce `conflict`. A gap requests attention via `wakeAgent`; it does not prove an agent ran.
 
-Store configuration, scripts and state outside the checkout. Restrict write access to the coordinator. Treat configuration and workspaces as trusted inputs. The example coordinator prompt is advisory, not a permissions sandbox. Optional agent jobs use your Hermes provider and may send context to it. Skip them for local-only operation.
+Keep the checkout separate from private profile data. Only the coordinator should be able to edit settings, scripts and state. Use trusted workspaces. The coordinator prompt is not a sandbox.
+
+Board writes require the local Hermes executable at `~/.local/bin/hermes`. The file and its directories up to the home directory must belong to the current user or root, must not be symbolic links and must not allow group or public writes. Other layouts do not support admission in this build. The controller invokes Hermes directly, without a shell, to unblock a verified reserve or create a blocked planning request. Review both capabilities before enabling them.
+
+For local-only operation, omit agent jobs. If you enable an agent, its model provider can receive project context. Review what the brief contains before enabling delivery.
 
 ## Enroll one task
 
@@ -64,16 +72,19 @@ For local-only scheduling use just the first command. Check the Python path befo
 
 ```sh
 hermes -p "$PROFILE" cron create 'every 2m' --name 'Runway controller' --script staff_runway_tick.py --no-agent --interpreter /usr/bin/python3 --workdir "$ROOT/staff-runway" --deliver local --catch-up off
-hermes -p "$PROFILE" cron create 'every 5m' "$(<coordinator.txt)" --name 'Runway planning' --script staff_runway_brief.py --interpreter /usr/bin/python3 --workdir "$ROOT" --deliver inbox --no-wrap-response
+hermes -p "$PROFILE" cron create 'every 5m' "${REVIEWED_PROMPT:?Review and set the planning prompt first}" --name 'Runway planning' --script staff_runway_brief.py --interpreter /usr/bin/python3 --workdir "$ROOT" --deliver inbox --no-wrap-response
 ```
 
-For an existing planning job pause, then edit the same ID using `--monitor-script '' --agent --script staff_runway_brief.py --interpreter /usr/bin/python3 --prompt "$(<coordinator.txt)"`, resume, and verify schedule, destination, runs and board pickup. Use a stable interpreter. Both scripts use their location to resolve the profile. Native completion and block observers mark transitions where Hermes loads those hooks. The next tick reconciles the live graph even without a marker. This is not synchronous dispatch. Only healthy runs emit wakeAgent=false. Gaps persist across restarts in gaps.json; last.json records role-only counts, overdue roles, and the tick. An agent handles judgment, not queue eligibility. A missing or six-minute-old report wakes the coordinator. If the agent cannot plan work, it must record a constraint; it cannot be guaranteed to create meaningful work.
+For an existing planning job, preserve its ID and review the current instructions before editing. Use the brief as a pre-run script rather than a change monitor. Verify schedule, destination, runs and board pickup after resuming. Use a stable interpreter. Both scripts use their location to resolve the profile. Native completion and block observers mark transitions where Hermes loads those hooks. The next tick reconciles the live graph even without a marker. This is not synchronous dispatch. Only healthy runs emit wakeAgent=false. Gaps persist across restarts in gaps.json; last.json records role-only counts, overdue roles, and the tick. An agent handles judgment, not queue eligibility. A missing or six-minute-old report wakes the coordinator. If the agent cannot plan work, it must record a constraint; it cannot be guaranteed to create meaningful work.
 
 ## Optional PM planning
 
 Set top-level `planner` to a roster slug and add a `planning` scope string on each permitted release-enabled board. With an idle planner and an uncovered specialist, the coordinator can issue one fixed read-only planning task for new non-PM, non-coordinator completions from the last day. Only the least recently served eligible board is selected per pass. An open planning task prevents a repeat on that board. The default `plan_cooldown` is 7200 seconds per board. Proposals never authorize implementation. Disable by removing `planner`. Verify the workspace rules and scope before enabling. The scheduler can request plans and release reviewed reserves, not guarantee a source of new useful work.
 
 ## Troubleshooting
+
+- **Destination rejected:** Use a lowercase board slug of 1–64 characters and the existing workspace's absolute, canonical directory path. Never redirect an existing reserve to a different board.
+- **Timeout or lost reply:** Pause the controller. A failed CLI response does not prove the write failed. Inspect the original board's task, owner, events and holds, or look up the planning request by its original idempotency key. Reconcile any completed change before resuming. Do not retry while the outcome is unknown.
 
 - **Idle with a reserve:** Check `invalid`, the project and workspace, worker queue, last tick and any post-approval edits. A title is not authorization.
 - **Ready but not running:** Check Hermes dispatch and worker capacity. Do not release a second assignment.
