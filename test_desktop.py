@@ -30,13 +30,16 @@ class Screen(unittest.TestCase):
         self.db = self.home / 'board.db'
         db = sqlite3.connect(self.db)
         db.executescript('''CREATE TABLE tasks(id,title,status,assignee,project_id,current_run_id,completed_at);
-        CREATE TABLE task_events(task_id,run_id,kind,created_at);
+        CREATE TABLE task_events(id INTEGER PRIMARY KEY,task_id,run_id,kind,created_at);
         CREATE TABLE task_runs(id, task_id, profile, status, started_at, ended_at);
-        INSERT INTO task_runs VALUES (6,'t_5','eng','running',100,NULL);
+        INSERT INTO task_runs VALUES (6,'t_5','eng','running',105,NULL),
+        (1,'t_3','secret','running',105,NULL);
         INSERT INTO tasks VALUES ('t_1','Review','running','dev','p_test',4,NULL),
         ('t_2','Held','blocked',NULL,'p_test',NULL,NULL),('t_3','CANARY','running','secret','p_other',1,NULL),
         ('t_4','Checked','done','edit','p_test',NULL,100),('t_5','Build','running','eng','p_test',6,NULL);
-        INSERT INTO task_events VALUES ('t_1',3,'worker_bound',105),('t_5',6,'worker_bound',105);''')
+        INSERT INTO task_events VALUES (9,'t_1',3,'worker_bound',105),
+        (10,'t_5',6,'claimed',105),(11,'t_5',6,'worker_bound',105),
+        (12,'t_3',1,'claimed',105),(13,'t_3',1,'worker_bound',105);''')
         db.close()
         spec = dict(project='p_test', db=str(self.db), workspace=str(self.space))
         (self.root / 'config.json').write_text(json.dumps(dict(boards={'team':spec})))

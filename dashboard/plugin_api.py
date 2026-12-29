@@ -13,6 +13,10 @@ from hermes_constants import get_hermes_home
 spec = importlib.util.spec_from_file_location('runway_intake', Path(__file__).resolve().parents[1] / 'intake.py')
 box = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(box)
+spec = importlib.util.spec_from_file_location('runway_rc6_projection',
+                                             Path(__file__).resolve().parents[1] / 'rc6_projection.py')
+projection = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(projection)
 router = APIRouter()
 INVALID = (ValueError, TypeError, OSError, KeyError, RecursionError, sqlite3.Error)
 
@@ -37,28 +41,106 @@ def context():
         raise HTTPException(503, 'Coordinator setup unavailable') from None
 
 
+def _pickup(conn, task, owner, run_id, checked):
+    """Prove a recorded pickup, not liveness, in the caller's read snapshot."""
+    if not isinstance(owner, str) or not owner.strip() or type(run_id) is not int or run_id <= 0:
+        return None
+    runs = conn.execute('''SELECT r.task_id,r.profile,r.status,r.started_at,r.ended_at,
+        EXISTS (SELECT 1 FROM task_runs other WHERE other.task_id=r.task_id AND other.id!=r.id
+                AND other.status='running' AND other.ended_at IS NULL)
+        FROM task_runs r WHERE r.id=? LIMIT 2''', (run_id,)).fetchall()
+    if len(runs) != 1:
+        return None
+    run_task, profile, state, started, ended, competing = runs[0]
+    if (competing or (run_task, profile, state, ended) != (task, owner, 'running', None)
+            or type(started) is not int or not 0 < started <= checked):
+        return None
+    events = conn.execute('''SELECT id,kind,created_at FROM task_events
+        WHERE task_id=? AND run_id=? AND kind IN ('claimed','worker_bound')
+        ORDER BY id LIMIT 3''', (task, run_id)).fetchall()
+    if len(events) != 2:
+        return None
+    (claim_id, claim_kind, claim_at), (bind_id, bind_kind, bind_at) = events
+    if ((claim_kind, bind_kind) != ('claimed', 'worker_bound')
+            or not all(type(value) is int for value in (claim_id, bind_id, claim_at, bind_at))
+            or not 0 < claim_id < bind_id or not started == claim_at <= bind_at <= checked):
+        return None
+    # A later claim supersedes this one even if the task pointer is stale.
+    # Blocking can end the run via dependency_wait or block_loop_detected;
+    # task-level terminal transitions may not carry a run ID at all.
+    invalidated = conn.execute('''SELECT 1 FROM task_events WHERE task_id=? AND (
+        (id>? AND kind='claimed') OR
+        (kind IN ('completed','blocked','failed','released','reclaimed','archived','review_requested',
+                  'dependency_wait','block_loop_detected')
+            AND (run_id=? OR (run_id IS NULL AND id>?)))) LIMIT 1''',
+        (task, claim_id, run_id, claim_id)).fetchone()
+    if invalidated:
+        return None
+    return dict(run_id=run_id, claim_id=claim_id, bind_id=bind_id, pickup_at=bind_at)
+
+
 @router.get('/overview')
-def overview(response: Response):
-    response.headers['Cache-Control'] = 'no-store'
-    opt, db, inbox = context()
+def overview(request: Request, response: Response):
+    """Bare GET is the legacy pin; selector=1 opts into the scoped view.
+
+    Select with both ref and generation, or omit both for Portfolio. Only a
+    server-registered projection can verify either. The disposable adapter can
+    supply an expected stamp in private ASGI scope metadata, never an HTTP
+    request header, query value or profile. An alias and epoch opt into a
+    sealed-fixture lookup through that same ref. No evidence source is registered here.
+    """
+    headers = {'Cache-Control': 'no-store'}
+    response.headers.update(headers)
+    query = request.query_params
+    alias_keys = {'alias', 'epoch'}
+    selector_keys = {'selector', 'ref', 'generation'} | alias_keys
+    if selector_keys.intersection(query):
+        # Selector intent is a separate read, never a fallback to the pinned rows.
+        tracer = getattr(request.app.state, 'runway_selector', None)
+        if (query.getlist('selector') != ['1'] or not set(query) <= selector_keys
+                or not isinstance(tracer, projection.SelectorProjection)):
+            return {'selector': projection.unavailable()}
+        has_ref, has_generation = 'ref' in query, 'generation' in query
+        if has_ref != has_generation or (has_ref and any(
+                len(query.getlist(key)) != 1 or not re.fullmatch('[0-9a-f]{32}', query[key])
+                for key in ('ref', 'generation'))):
+            return {'selector': projection.unavailable()}
+        # The old reader slot can only disable the package reader. Never pass
+        # its value into projection or inspect the supplied object.
+        proof = dict(expected_activation=request.scope.get('staff_runway.selector_activation'),
+                     alias_veto=getattr(request.app.state, 'runway_alias_adapter', None) is not None)
+        if alias_keys.intersection(query):
+            if (not has_ref or any(len(query.getlist(key)) != 1 for key in alias_keys)
+                    or not re.fullmatch('[1-9][0-9]{0,15}', query['epoch'])):
+                return {'selector': projection.unavailable()}
+            epoch = int(query['epoch'])
+            if epoch > projection.MAX_VIEW_EPOCH:
+                return {'selector': projection.unavailable()}
+            return tracer.lookup_alias(query['ref'], query['generation'], epoch, query['alias'], **proof)
+        dto, activation = tracer.project(query.get('ref'), query.get('generation'), **proof)
+        if activation is not None:
+            response.headers['X-Runway-Selector-Activation'] = activation
+        return {'selector': dto}
     try:
-        with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=2)) as conn:
-            rows = conn.execute('''SELECT t.id,t.title,t.assignee,t.status,t.completed_at,
-                EXISTS (SELECT 1 FROM task_runs r JOIN task_events e
-                        ON e.run_id=r.id AND e.task_id=r.task_id
-                        WHERE r.task_id=t.id AND r.id=t.current_run_id
-                        AND trim(t.assignee)!='' AND r.profile=t.assignee
-                        AND r.status='running' AND r.ended_at IS NULL
-                        AND e.kind='worker_bound' AND typeof(e.created_at)='integer'
-                        AND typeof(r.started_at)='integer' AND r.started_at>0
-                        AND e.created_at BETWEEN r.started_at AND CAST(strftime('%s','now') AS INTEGER))
-                FROM tasks t WHERE t.project_id=? AND t.status!='archived'
-                ORDER BY t.status='done', t.completed_at DESC, t.id LIMIT 501''', (opt['project'],)).fetchall()
+        opt, db, inbox = context()
+        if not isinstance(opt['project'], str) or not opt['project'].strip():
+            raise HTTPException(503, 'Coordinator setup unavailable')
+        checked = int(time.time())
         tasks = []
-        for key, title, owner, state, ended, bound in rows[:500]:
-            if state == 'running':
-                state = 'started' if bound else 'claimed'
-            tasks.append(dict(id=key, title=title, owner=owner, state=state, ended=ended))
+        with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=2)) as conn:
+            # Keep task pointers, run rows and ordered events in one read snapshot.
+            conn.execute('BEGIN')
+            rows = conn.execute('''SELECT id,title,assignee,status,completed_at,current_run_id
+                FROM tasks WHERE project_id=? AND status!='archived'
+                ORDER BY status='done', completed_at DESC, id LIMIT 501''', (opt['project'],)).fetchall()
+            for key, title, owner, state, ended, run_id in rows[:500]:
+                task = dict(id=key, title=title, owner=owner, state=state, ended=ended)
+                if state == 'running':
+                    pickup = _pickup(conn, key, owner, run_id, checked)
+                    task['state'] = 'started' if pickup else 'claimed'
+                    if pickup:
+                        task['pickup'] = pickup
+                tasks.append(task)
         ideas = []
         if inbox.exists():
             for folder in (inbox / 'items', inbox / 'receipts'):
@@ -78,10 +160,16 @@ def overview(response: Response):
                 ideas.append(dict(need=row['need'], opened=row['opened'], state=state, evidence=evidence,
                                   id=key, item=row['item']))
         ideas.sort(key=lambda i: (i['state'] != 'pending', -i['opened']))
-        return dict(board=opt['board'], tasks=tasks, ideas=ideas[:100], checked=int(time.time()),
+        return dict(board=opt['board'], selected=dict(board=opt['board'], project=opt['project']),
+                    tasks=tasks, ideas=ideas[:100], checked=checked,
+                    availability=dict(aliases='unavailable', switching='unavailable',
+                                      requests='unavailable', reply_to_resume='unavailable'),
                     truncated=len(rows)>500 or len(ideas)>100)
+    except HTTPException as error:
+        error.headers = headers
+        raise
     except INVALID:
-        raise HTTPException(503, 'Project data needs reconciliation') from None
+        raise HTTPException(503, 'Project data needs reconciliation', headers=headers) from None
 
 
 @router.post('/ideas')

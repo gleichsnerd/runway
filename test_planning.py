@@ -27,7 +27,8 @@ class Planning(unittest.TestCase):
             self.assertIn('runway-intake', commands)
             self.assertIn('runway-preview', commands)
             snapshot = json.loads((HERE / 'upgrade.example.json').read_text())
-            self.assertEqual(snapshot['version'], '1.1.0-rc.5')
+            self.assertEqual(snapshot['version'], '1.1.0-rc.6')
+            self.assertIn('runway-handoff', commands)
             self.assertEqual(plugin.upgrade_doctor.inspect(snapshot), [])
             self.assertIs(commands['runway-upgrade-doctor'], plugin.upgrade_doctor.run)
 

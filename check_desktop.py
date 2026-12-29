@@ -37,7 +37,7 @@ def check():
             page.add_style_tag(content='body{font-family:system-ui;--border:#ddd;--accent:#eee;--muted-foreground:#555}')
             shim = '''const host={state:{profile:'demo'},navigate:p=>window.nav=p}, useValue=x=>x,
               ROUTES_AREA='routes', SIDEBAR_NAV_AREA='nav';
-              const {createElement:el,useState,useEffect,useRef}=React;
+              const {createElement:el,useState,useEffect,useLayoutEffect,useRef,useSyncExternalStore}=React;
               const slots={}; const ctx={register:x=>slots[x.area]=x,rest:async(p,o={})=>{
                 const r=await fetch(p,{method:o.method,body:JSON.stringify(o.body),headers:{'Content-Type':'application/json'}});
                 // Worst case of the real host: Electron IPC keeps only the message
@@ -60,6 +60,7 @@ def check():
             server_rejects = {i for i in range(0x110000)
                               if not chr(i).isspace() and not intake.acceptable(chr(i))}
             assert page_blocks == server_rejects, (len(page_blocks - server_rejects), len(server_rejects - page_blocks))
+            page.get_by_role('button', name='Open pinned workspace').click()
             page.get_by_text('Claimed · no bind').wait_for()
             assert 'CANARY' not in page.locator('body').inner_text()
             def click(name):
@@ -105,9 +106,19 @@ def check():
                        content_type='application/json'), times=1)
             click('Send to planner')
             page.get_by_text('The inbox needs reconciliation before new ideas can be saved. Your draft is still here.').wait_for()
-            # Reply lost and the follow-up check also fails: never claim it wasn't received.
+            # A failed scope read cannot preserve a potentially foreign draft.
             page.route('**/ideas', lambda route: route.abort(), times=1)
             page.route('**/overview', lambda route: route.abort(), times=1)
+            click('Send to planner')
+            page.get_by_role('alert').wait_for()
+            assert box.count() == 0 and 'Server says no' not in page.locator('body').inner_text()
+            assert page.get_by_role('button', name='+ Submit idea').count() == 0
+            click('Refresh')
+            click('+ Submit idea')
+            assert box.input_value() == ''
+            box.fill('Server says no')
+            # A lost response with a valid, unchanged scope retains a retryable draft.
+            page.route('**/ideas', lambda route: route.abort(), times=1)
             click('Send to planner')
             page.get_by_text("Couldn't confirm receipt. Sending again won't create a duplicate.").wait_for()
             assert box.input_value() == 'Server says no'
@@ -139,7 +150,7 @@ def check():
             (fixture.root / 'desktop.json').unlink()
             click('Refresh')
             page.get_by_role('alert').wait_for()
-            assert page.get_by_role('button',name='+ Submit idea').is_disabled()
+            assert page.get_by_role('button', name='+ Submit idea').count() == 0
             assert not errors, errors
             browser.close()
             print('PASS: navigation, scope, worker bind, holds, history, submission, mobile width, unavailable backend')

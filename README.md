@@ -35,4 +35,6 @@ Look for workers with competing assignments, tasks without owners and queues abo
 
 **Existing installs:** The repository is now `runway`. The plugin ID and configuration directory remain `staff-runway`.
 
-**v1.1.0-rc.5 prerelease:** An optional [Desktop page and persistent idea intake](DESKTOP.md) show one project's snapshot and record ideas for the planner without approving work. [Upgrade Doctor and planner integration](UPGRADE_DOCTOR.md) check selected instructions and provide planning decisions without editing policy or creating tasks. The examples check synthetic input only.
+**v1.1.0-rc.6 · limited preview:** An optional [Desktop page and persistent idea intake](DESKTOP.md) show one project's snapshot and record ideas for the planner without approving work. [Upgrade Doctor and planner integration](UPGRADE_DOCTOR.md) check selected instructions and provide planning decisions without editing policy or creating tasks. The examples check synthetic input only.
+
+[Handoff planning](HANDOFF.md) can preview parallel work with independent contexts and resource limits. It does **not** enable parallel dispatch. In Desktop, use **Open pinned workspace**. Project selection and alias lookup require a test provider; the full Projects & Decisions interface is not included.

@@ -6,7 +6,7 @@ Run `python3 -B build_runtime.py NEW_DIRECTORY` from the reviewed source to stag
 
 Board writes support a single trusted local operator using named boards under `~/.hermes/kanban/boards`. The controller checks only the target's local path and board.json for conflicts. Worker contexts, board overrides and nonstandard roots are unsupported. This check does not lock a database across processes. Before restoring, replacing, migrating or remapping a board, pause the controller and planning jobs, let in-flight writes finish, then verify project, workspace, ownership, holds and reserves before resuming. Do not use unattended writes where others can replace boards concurrently.
 
-These instructions cover `v1.1.0-rc.5`. Start in the [Runway checkout](README.md#try-it-without-a-live-board) with Hermes Agent, Kanban and plugin CLI support. Choose **one** coordinator. This example uses an existing named profile `lead` and the standard profile layout. Adjust both variables for your machine. Use a fresh plugin directory. Back up existing installations rather than copying over them. Run the [upgrade preflight](UPGRADE_DOCTOR.md) before promotion.
+These instructions cover `v1.1.0-rc.6`. Start in the [Runway checkout](README.md#try-it-without-a-live-board) with Hermes Agent, Kanban and plugin CLI support. Choose **one** coordinator. This example uses an existing named profile `lead` and the standard profile layout. Adjust both variables for your machine. Use a fresh plugin directory. Back up existing installations rather than copying over them. Run the [upgrade preflight](UPGRADE_DOCTOR.md) before promotion.
 
 ```bash
 PROFILE=lead

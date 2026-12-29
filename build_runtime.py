@@ -5,7 +5,9 @@ import sys
 
 FILES = """LICENSE plugin.yaml __init__.py runway.py adviser.py advice_cli.py
 intake.py rc5.py upgrade_doctor.py staff_runway_brief.py dashboard/manifest.json
-dashboard/plugin_api.py desktop/plugin.js DESKTOP.md OPERATIONS.md ADVICE.md UPGRADE_DOCTOR.md""".split()
+dashboard/plugin_api.py desktop/plugin.js DESKTOP.md OPERATIONS.md ADVICE.md UPGRADE_DOCTOR.md
+HANDOFF.md handoff.py resource_plan.py rc6_alias_adapter.py rc6_dated_journal.py
+rc6_joined_checkpoint.py rc6_projection.py rc6_request_journal.py rc6_selector.py""".split()
 
 
 def build(target):
