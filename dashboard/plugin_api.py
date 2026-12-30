@@ -17,6 +17,12 @@ spec = importlib.util.spec_from_file_location('runway_rc6_projection',
                                              Path(__file__).resolve().parents[1] / 'rc6_projection.py')
 projection = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(projection)
+pinned_path = Path(__file__).resolve().with_name('pinned_ideas.py')
+if not pinned_path.is_file() or pinned_path.is_symlink():
+    raise ImportError('Pinned ideas module unavailable')
+spec = importlib.util.spec_from_file_location('runway_pinned_ideas', pinned_path)
+pinned_ideas = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pinned_ideas)
 router = APIRouter()
 INVALID = (ValueError, TypeError, OSError, KeyError, RecursionError, sqlite3.Error)
 
@@ -141,25 +147,7 @@ def overview(request: Request, response: Response):
                     if pickup:
                         task['pickup'] = pickup
                 tasks.append(task)
-        ideas = []
-        if inbox.exists():
-            for folder in (inbox / 'items', inbox / 'receipts'):
-                box.require(not folder.is_symlink() and folder.is_dir())
-            for path in (inbox / 'receipts').glob('*.json'):
-                box.require((inbox / 'items' / path.name).is_file())
-            for path in (inbox / 'items').glob('*.json'):
-                row = box.read(path)
-                key = box.identity(row, opt['scope'], opt['slug'])
-                box.require(key == path.stem)
-                receipt = inbox / 'receipts' / path.name
-                state, evidence = 'pending', None
-                if receipt.exists() or receipt.is_symlink():
-                    record = box.read(receipt)
-                    box.require(record.pop('content') == box.digest(row) and box.disposition(record) == key)
-                    state, evidence = record['disposition'], record['evidence']
-                ideas.append(dict(need=row['need'], opened=row['opened'], state=state, evidence=evidence,
-                                  id=key, item=row['item']))
-        ideas.sort(key=lambda i: (i['state'] != 'pending', -i['opened']))
+        ideas = pinned_ideas.read_ideas(box, opt, inbox)
         return dict(board=opt['board'], selected=dict(board=opt['board'], project=opt['project']),
                     tasks=tasks, ideas=ideas[:100], checked=checked,
                     availability=dict(aliases='unavailable', switching='unavailable',
@@ -175,33 +163,4 @@ def overview(request: Request, response: Response):
 @router.post('/ideas')
 async def submit(request: Request):
     opt, _, inbox = context()
-    if request.headers.get('content-type','').split(';')[0].strip() != 'application/json':
-        raise HTTPException(415, 'JSON required')
-    try:
-        raw = bytearray()
-        async for part in request.stream():
-            box.require(len(raw)+len(part) <= 8192)
-            raw.extend(part)
-        data = box.decode(raw)
-        box.require(set(data) == {'item', 'idea'} and isinstance(data['idea'], str))
-        box.require(isinstance(data['item'], str) and re.fullmatch('[a-f0-9]{32}', data['item']))
-        # One freeform entry; the planner and refinement supply acceptance criteria later.
-        # Collapse Python whitespace first; the page mirrors this and intake.acceptable().
-        row = dict(item=data['item'], need=' '.join(data['idea'].split()), acceptance='',
-                   project=opt['scope'], board=opt['slug'], source='desktop', opened=int(time.time()))
-        point = box.refused(row['need'])
-        if point is not None:
-            # Only a code point is echoed, never submitted text.
-            raise HTTPException(400, f"Contains a character Runway can't accept (U+{point:04X})")
-        key = box.identity(row, opt['scope'], opt['slug'])
-    except INVALID:
-        raise HTTPException(400, 'Invalid idea') from None
-    try:
-        path = inbox / 'items' / (key + '.json')
-        box.require(not path.parent.is_symlink())
-        if path.exists():
-            row['opened'] = box.read(path)['opened']
-        result = box.execute(inbox, opt['scope'], opt['slug'], 'submit', submission=row)
-        return dict(result, authorized=False)
-    except INVALID:
-        raise HTTPException(409, 'Reconcile the existing inbox before retrying') from None
+    return await pinned_ideas.submit_idea(request, box, opt, inbox, time.time)

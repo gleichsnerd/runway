@@ -1,0 +1,179 @@
+{
+  "scenario": {
+    "schema": "fixture-continuity-input/v1",
+    "cohorts": [
+      {
+        "pins": {
+          "scopes": [
+            [
+              "fx:domain-a",
+              "fx:project-a",
+              "fx:board-a",
+              "fx:workspace-a"
+            ]
+          ],
+          "cut": "fx:cut-a",
+          "producer": "fx:producer-a",
+          "policy": [
+            "fx:policy-a",
+            "fx:policy-v1"
+          ],
+          "sources": {
+            "roster": [
+              "fx:source-a-roster",
+              "fx:source-v1",
+              12
+            ],
+            "rules": [
+              "fx:source-a-rules",
+              "fx:source-v1",
+              12
+            ],
+            "graph": [
+              "fx:source-a-graph",
+              "fx:source-v1",
+              12
+            ]
+          }
+        },
+        "authority": "current",
+        "members": [
+          [
+            [
+              "fx:domain-a",
+              "fx:project-a",
+              "fx:board-a",
+              "fx:workspace-a"
+            ],
+            "fx:initiative"
+          ]
+        ],
+        "rules": [
+          {
+            "address": [
+              [
+                "fx:domain-a",
+                "fx:project-a",
+                "fx:board-a",
+                "fx:workspace-a"
+              ],
+              "fx:initiative",
+              "fx:outcome",
+              "fx:entry"
+            ],
+            "selector": "always",
+            "gate": null,
+            "join": null
+          }
+        ],
+        "topology": [],
+        "verdicts": [],
+        "evidence": []
+      }
+    ]
+  },
+  "cuts": [
+    {
+      "schema": "fixture-continuity-cut/v1",
+      "pins": {
+        "scopes": [
+          [
+            "fx:domain-a",
+            "fx:project-a",
+            "fx:board-a",
+            "fx:workspace-a"
+          ]
+        ],
+        "cut": "fx:cut-a",
+        "producer": "fx:producer-a",
+        "policy": [
+          "fx:policy-a",
+          "fx:policy-v1"
+        ],
+        "sources": {
+          "roster": [
+            "fx:source-a-roster",
+            "fx:source-v1",
+            12
+          ],
+          "rules": [
+            "fx:source-a-rules",
+            "fx:source-v1",
+            12
+          ],
+          "graph": [
+            "fx:source-a-graph",
+            "fx:source-v1",
+            12
+          ]
+        }
+      },
+      "availability": "available",
+      "valid_from": 950,
+      "as_of": 999,
+      "valid_until": 2000,
+      "roster": {
+        "complete": true,
+        "cut": "fx:cut-a",
+        "source": [
+          "fx:source-a-roster",
+          "fx:source-v1",
+          12
+        ],
+        "rows": [
+          [
+            [
+              "fx:domain-a",
+              "fx:project-a",
+              "fx:board-a",
+              "fx:workspace-a"
+            ],
+            "fx:initiative"
+          ]
+        ]
+      },
+      "rules": {
+        "complete": true,
+        "cut": "fx:cut-a",
+        "source": [
+          "fx:source-a-rules",
+          "fx:source-v1",
+          12
+        ],
+        "rows": [
+          {
+            "address": [
+              [
+                "fx:domain-a",
+                "fx:project-a",
+                "fx:board-a",
+                "fx:workspace-a"
+              ],
+              "fx:initiative",
+              "fx:outcome",
+              "fx:entry"
+            ],
+            "selector": "always",
+            "gate": null,
+            "join": null
+          }
+        ]
+      },
+      "graph": {
+        "complete": true,
+        "cut": "fx:cut-a",
+        "source": [
+          "fx:source-a-graph",
+          "fx:source-v1",
+          12
+        ],
+        "rows": {
+          "tasks": [],
+          "verdicts": [],
+          "evidence": []
+        }
+      }
+    }
+  ],
+  "at": 1000
+}

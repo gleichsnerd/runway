@@ -5,7 +5,7 @@ import sys
 
 
 PROBES = {'1.1.0-rc.3': (None, None), '1.1.0-rc.4': (1, 'consider-blocked'), '1.1.0-rc.5': (1, 'consider-blocked'),
-          '1.1.0-rc.6': (1, 'consider-blocked')}
+          '1.1.0-rc.6': (1, 'consider-blocked'), '1.1.0-rc.7': (1, 'consider-blocked')}
 DOCS = ('agents', 'planner', 'watch')
 
 
@@ -57,7 +57,7 @@ def inspect(data):
                 if not re.search(r'plannerdecision|contract 1\b', clause):
                     continue
                 legacy = re.search(r'\brc\.?3\b', clause)
-                later = re.match(r'(?:later .*builds only|rc\.?[456]\b|1\.1\.0-rc\.[456]\b)', clause)
+                later = re.match(r'(?:later .*builds only|rc\.?[4567]\b|1\.1\.0-rc\.[4567]\b)', clause)
                 if later and not legacy:
                     if (source == 'planner' and re.search(r'\bcontract 1\b', clause)
                             and 'plannerdecision' in clause and 'require' in clause):
@@ -68,7 +68,7 @@ def inspect(data):
                 if (version == '1.1.0-rc.3' or legacy) and re.search(r'requir|must|expect|need|consistent', clause):
                     flag('field-scope', source, number, 'Separate RC3 direct advice from the later contract on distinct lines.')
                     break
-    if version in ('1.1.0-rc.4', '1.1.0-rc.5', '1.1.0-rc.6') and not modern:
+    if version in ('1.1.0-rc.4', '1.1.0-rc.5', '1.1.0-rc.6', '1.1.0-rc.7') and not modern:
         flag('missing-contract-rule', 'planner', 0, 'Check contract 1 and plannerDecision together in the matching contract branch.')
     return findings
 

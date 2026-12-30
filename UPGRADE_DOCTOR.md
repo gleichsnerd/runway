@@ -4,7 +4,7 @@ Before adopting a build, run `python3 -B upgrade_doctor.py < upgrade.example.jso
 
 Run `python3 -B upgrade_doctor.py` with one selected UTF-8 JSON object on stdin (256 KiB maximum; no duplicate keys). Provide `version` from the verified target, `contract` from a fresh planning brief, `decision` from plannerDecision on the synthetic example proposal, `agents`, `planner` and `watch` as authorized plain text, and `settled` as a list of verified closed item slugs. Use null for absent RC3 fields only after a successful probe. Missing evidence is not a successful probe. See `test_upgrade_doctor.py` for fixtures.
 
-Exit 0: no matching warning; 1: review findings; 2: invalid input. Line 0 means a document-wide check. The report is private and never authorizes an upgrade. These are English pattern checks for RC3 through RC6, not a semantic proof. Verify findings against their sources. Never pipe an entire profile or jobs database into this command.
+Exit 0: no matching warning; 1: review findings; 2: invalid input. Line 0 means a document-wide check. The report is private and never authorizes an upgrade. These are English pattern checks for RC3 through RC7, not a semantic proof. Verify findings against their sources. Never pipe an entire profile or jobs database into this command.
 
 ## Ask for planning advice
 

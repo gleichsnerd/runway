@@ -22,8 +22,10 @@ def preview(_args):
 
 
 def register(ctx):
-    from . import handoff
+    from . import continuity_cli, handoff
     handoff.register(ctx)
+    ctx.register_cli_command('runway-continuity', 'Replay a supplied initiative inventory',
+                             continuity_cli.setup, continuity_cli.run)
     intake.register(ctx)
     ctx.register_cli_command('runway-preview', 'Preview a workflow without applying it', setup_preview, preview)
     ctx.register_cli_command(

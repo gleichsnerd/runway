@@ -1,12 +1,13 @@
 """Desktop adapter contract. Only disposable profiles, boards and inboxes."""
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from importlib.util import find_spec
+from importlib.util import find_spec, module_from_spec, spec_from_file_location
 
 # Optional: the Desktop API needs the Hermes host. Skip only when a host module is absent;
 # any import failure inside plugin_api itself must still error.
@@ -14,7 +15,20 @@ HOST = all(find_spec(name) for name in ('fastapi', 'httpx', 'hermes_constants'))
 if HOST:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from dashboard import plugin_api as api
+
+    ROOT = Path(os.environ.get('RUNWAY_ARTIFACT', Path(__file__).parent)).resolve(strict=True)
+    DASHBOARD = ROOT / 'dashboard'
+    entry = json.loads((DASHBOARD / 'manifest.json').read_bytes())['api']
+    if entry != 'plugin_api.py' or (DASHBOARD / entry).resolve(strict=True) != DASHBOARD / entry:
+        raise ValueError('Unexpected dashboard API entry')
+    spec = spec_from_file_location('_runway_screen_api', DASHBOARD / entry)
+    api = module_from_spec(spec)
+    spec.loader.exec_module(api)
+    if (DASHBOARD / 'pinned_ideas.py').is_file():
+        assert Path(api.pinned_ideas.__spec__.origin) == DASHBOARD / 'pinned_ideas.py'
+        assert Path(api.box.__spec__.origin) == ROOT / 'intake.py'
+
+PREFIX = '/api/plugins/staff-runway'
 
 
 @unittest.skipUnless(HOST, 'Desktop API tests need the Hermes host (fastapi, httpx, hermes_constants)')
@@ -49,8 +63,8 @@ class Screen(unittest.TestCase):
         mock.start()
         self.addCleanup(mock.stop)
         app = FastAPI()
-        app.include_router(api.router)
-        self.client = TestClient(app)
+        app.include_router(api.router, prefix=PREFIX)
+        self.client = TestClient(app, base_url=f'http://testserver{PREFIX}')
         self.idea = dict(item='a'*32, idea='Try a new view')
 
     def enable(self):
@@ -165,6 +179,9 @@ class Screen(unittest.TestCase):
         self.assertEqual(self.client.post('/ideas', json=self.idea).status_code, 503)
 
     def test_page(self):
-        page = (Path(__file__).parent / 'desktop/plugin.js').read_text()
-        for token in ('ROUTES_AREA','SIDEBAR_NAV_AREA','/runway','/overview','/ideas','/kanban'):
-            self.assertIn(token, page)
+        self.assertEqual({(method, route.path) for route in api.router.routes for method in route.methods},
+                         {('GET', '/overview'), ('POST', '/ideas')})
+        response = self.client.get('/overview?selector=1')
+        self.assertEqual(response.request.url.path, PREFIX + '/overview')
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertEqual(response.json(), {'selector': {'version': 1, 'state': 'unavailable', 'complete': False}})

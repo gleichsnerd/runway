@@ -388,6 +388,4 @@ class SelectorProjection:
         # Publication is a separate fence, not authority inherited from a match.
         if result == adapter.NO_MATCH or recapture() is None:
             return miss
-        alias, native_id, link = result
-        return dict(alias=dict(state='match', alias=alias, native_id=native_id, link=link),
-                    ref=frame.ref, generation=lease_generation, epoch=frame.view_epoch)
+        return adapter.match_reply(result, frame.ref, lease_generation, frame.view_epoch)

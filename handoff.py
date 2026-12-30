@@ -46,7 +46,7 @@ def _instructions(policy):
             f"{policy['enrollment']}, {policy['autonomy']}. Advice only. "
             "Recheck current scope and all holds; no automatic admission or release. ")
     fingerprint = hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
-    base += (f"Renderer 2, policy {fingerprint}. A return is not approval. "
+    base += (f"Renderer 3, policy {fingerprint}. A return is not approval. "
              "Require explicit design clearance, a failing test first for implementation, "
              "and exact-artifact independent review before acceptance. ")
     if 'concurrency' in policy:
@@ -180,7 +180,9 @@ def _next_check(policy, step, action, reviewer_free):
 
 def preview(snapshot):
     parallel = isinstance(snapshot, dict) and 'portfolio' in snapshot
-    _fields(snapshot, 'policy context now capacity steps' + (' portfolio' if parallel else ''))
+    tracked = isinstance(snapshot, dict) and 'blockers' in snapshot
+    _fields(snapshot, 'policy context now capacity steps' + (' portfolio' if parallel else '')
+            + (' blockers' if tracked else ''))
     policy = snapshot['policy']
     _policy(policy)
     _policy(snapshot['context'])
@@ -195,6 +197,11 @@ def preview(snapshot):
         _validate(step, now)
     by_key = {s['key']: s for s in steps}
     _require(len(by_key) == len(steps))
+    blocked = set()
+    if tracked:
+        from . import blocker_recovery
+        recovery = blocker_recovery.recover(policy, snapshot['blockers'], now, by_key)
+        blocked = {item['key'] for item in recovery}
     occupied = {s['key'] for s in steps if s['state'] in ACTIVE or
                 ((s['state'] == 'returned' or s['bound'] is not None)
                  and _start(policy, s, now) is None)}
@@ -207,6 +214,8 @@ def preview(snapshot):
         owner = step['owner']
         start = _start(policy, step, now)
         action = _action(policy, step, start, owner in taken or capacity.get(owner) != 'free')
+        if step['key'] in blocked and action in ('wait', 'link', 'decide'):
+            action = 'hold'
         extra = {}
         if parallel:
             action, extra = plan.consider(step['key'], action)
@@ -224,6 +233,9 @@ def preview(snapshot):
         step = by_key[row['key']]
         reviewer = step['reviewer']
         available = reviewer not in taken and capacity.get(reviewer) == 'free'
+        if row['key'] in blocked and row['action'] == 'review-result':
+            row['next_check'] = 'preserve-hold'
+            continue
         row['next_check'] = _next_check(policy, step, row['action'], available)
         if row['next_check'] == 'independent-review':
             if parallel:
@@ -232,6 +244,16 @@ def preview(snapshot):
             else:
                 taken.add(reviewer)
     instructions = _instructions(policy)
+    instructions['planner'] += (' An empty queue is not completion. Compare promised outcomes '
+                                'to verified delivery. Classify gaps even without eligible cards: '
+                                'internal build, external alternative or narrower scope, protected '
+                                'hold, or specific human decision. After two unchanged checks '
+                                'require redesign within authority, not another identical retry. '
+                                'Continue independent authorized work in the same pass.')
+    instructions['watch'] += (' Track unresolved outcomes across stage changes. Preserve original '
+                              'times, verify real remedies and escalate privately at ten minutes. '
+                              'Do not equate a recheck, an unrelated start or a component pass '
+                              'with delivery of the product.')
     follow_up = ["Data only (key:stage:owner:action:deadline UTC seconds):"]
     for row in rows:
         start = row['start'] if row['start'] is not None else 'unknown'
@@ -246,7 +268,11 @@ def preview(snapshot):
     for role in ('planner', 'watch'):
         instructions[role] += (' Require matching worker_bound, not Ready or claimed. '
                                'Review returned results for the next decision.\n' + '\n'.join(follow_up))
-    return dict(authorized=False, steps=rows, instructions=instructions)
+    result = dict(authorized=False, steps=rows, instructions=instructions)
+    if tracked:
+        result['recovery'] = recovery
+        blocker_recovery.render(instructions, recovery)
+    return result
 
 
 def _unique(pairs):

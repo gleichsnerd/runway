@@ -263,3 +263,10 @@ class AliasJournalReader:
         except (_Unavailable, OSError, RuntimeError, ValueError, sqlite3.Error):
             pass
         return NO_MATCH
+
+
+def match_reply(result, ref, generation, epoch):
+    """Map a fenced match to the selected view's wire envelope."""
+    alias, native_id, link = result
+    return dict(alias=dict(state='match', alias=alias, native_id=native_id, link=link),
+                ref=ref, generation=generation, epoch=epoch)

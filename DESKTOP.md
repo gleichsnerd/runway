@@ -1,4 +1,4 @@
-# Runway in Hermes Desktop · limited RC6 prerelease
+# Runway in Hermes Desktop · limited RC7 prerelease
 
 Choose **Open pinned workspace** for the configured project. Without a compatible test provider the project chooser reports “View unavailable”. This build does not connect a live portfolio or allocate aliases. It does not include the integrated card drawer, Needs You, inline replies, milestone progress, delivery trail or visit summaries. The offline chooser and alias lookup are experimental.
 

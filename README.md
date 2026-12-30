@@ -2,7 +2,7 @@
 
 **One team, multiple Kanban boards.** Runway helps [Hermes Agent](https://hermes-agent.nousresearch.com/docs) coordinate shared workers across projects.
 
-Say two projects need the same reviewer. Runway keeps the second review on hold while the first is in progress. Once the reviewer is free, Runway can release the preapproved task, unless another assignment is already waiting. Hermes handles dispatch.
+When two projects need the same reviewer, Runway normally keeps the second review on hold while the first is in progress. Once the reviewer is free, Runway can release the preapproved task, unless another assignment is already waiting. Hermes handles dispatch.
 
 [Setup](OPERATIONS.md#install) · [Automatic handoffs](OPERATIONS.md#enroll-one-task) · [Troubleshooting](OPERATIONS.md#troubleshooting) · [MIT license](LICENSE)
 
@@ -35,6 +35,12 @@ Look for workers with competing assignments, tasks without owners and queues abo
 
 **Existing installs:** The repository is now `runway`. The plugin ID and configuration directory remain `staff-runway`.
 
-**v1.1.0-rc.6 · limited preview:** An optional [Desktop page and persistent idea intake](DESKTOP.md) show one project's snapshot and record ideas for the planner without approving work. [Upgrade Doctor and planner integration](UPGRADE_DOCTOR.md) check selected instructions and provide planning decisions without editing policy or creating tasks. The examples check synthetic input only.
+## v1.1.0-rc.7 · Concurrency & Continuity
+
+**Serial admission remains the default.** [Managed Ready](OPERATIONS.md#managed-ready-admission-candidate-disabled-by-default) is an opt-in mode for an exclusively controlled portfolio. It can promote two independent reserves for one specialist under resource limits. Runway uses the existing coordinator lock and standard unblock command. It cannot police competing manual promotions, create isolated sessions or override host capacity. Leave it off when these prerequisites are unproven. Live worker overlap is a separate post-install check.
+
+[Blocker recovery](HANDOFF.md) recommends alternatives, redesign or escalation for supplied unresolved outcomes. It does not lift holds or notify anyone. Try `hermes runway-continuity < continuity.example.json` from this checkout with the plugin enabled. The example reports one orphaned initiative even though there are no cards. This command checks supplied synthetic inventory, not live boards. Exit 0 means the snapshot was evaluated, not that there are no gaps; invalid or incomplete evidence exits 2. It never authorizes work.
+
+**Desktop preview:** An optional [Desktop page and persistent idea intake](DESKTOP.md) show one project's snapshot and record ideas for the planner without approving work. [Upgrade Doctor and planner integration](UPGRADE_DOCTOR.md) check selected instructions and provide planning decisions without editing policy or creating tasks. The examples check synthetic input only.
 
 [Handoff planning](HANDOFF.md) can preview parallel work with independent contexts and resource limits. It does **not** enable parallel dispatch. In Desktop, use **Open pinned workspace**. Project selection and alias lookup require a test provider; the full Projects & Decisions interface is not included.

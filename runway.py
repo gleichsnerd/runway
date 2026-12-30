@@ -8,6 +8,12 @@ import os
 import re
 import sqlite3
 import subprocess
+import sys
+
+if __package__:
+    from . import ready_gate
+else:
+    import ready_gate
 import tempfile
 import time
 from contextlib import closing, contextmanager
@@ -158,6 +164,7 @@ def assess(cfg, root):
             invalid += 1
             continue
         available.append(pin)
+    paired = ready_gate.parallel(sys.modules[__name__], cfg, root, jobs) if 'managed_ready' in cfg else set()
     staff = {}
     for owner in cfg["staff"]:
         work = {k: v[0] for k, v in jobs.items() if v[1] == owner}
@@ -179,8 +186,10 @@ def assess(cfg, root):
             depth += 1
             cursor = children
         bank = sum(p["owner"] == owner for p in available)
-        nxt = depth + bank
-        if len(runs) > 1:
+        nxt = depth if "managed_ready" in cfg else depth + bank
+        if owner in paired and not fork:
+            state = "parallel" if len(runs) == 2 else ("low" if runs else "queued")
+        elif len(runs) > 1:
             state = "conflict"
         elif len(ready) > 1 or (runs and ready) or fork:
             state = "collision-risk"
@@ -267,7 +276,7 @@ def release(cfg, pin):
             "unblock",
             pin["task"],
             "--reason",
-            "Runway: approved reserve, owner free",
+            "Runway: approved resource claim" if "managed_ready" in cfg else "Runway: approved reserve, owner free",
         ],
         check=True,
         timeout=35,
@@ -380,44 +389,56 @@ def request_plan(cfg, root, data, now):
         save(path, ledger)
 
 
+def admit(cfg, root):
+    """Admit pinned reserves under the caller’s existing coordinator lock."""
+    data, pool = assess(cfg, root)
+    if "managed_ready" not in cfg and (root / ready_gate.JOURNAL).exists():
+        raise RuntimeError("Reconcile managed Ready claims before reverting to serial admission")
+    # Bound CLI latency. Recheck portfolio and pin immediately before admission.
+    admitted = set()
+    deadline = time.monotonic() + 75
+    for pin in pool:
+        if time.monotonic() >= deadline:
+            break
+        managed = "managed_ready" in cfg
+        if not managed and (pin["owner"] in admitted or data["staff"][pin["owner"]]["status"] != "idle"):
+            continue
+        fresh, valid = assess(cfg, root)
+        if pin not in valid:
+            continue
+        if managed:
+            if fresh["invalid"] or not ready_gate.reserve(sys.modules[__name__], cfg, root, pin):
+                continue
+        elif fresh["staff"][pin["owner"]]["status"] != "idle":
+            continue
+        release(cfg, pin)
+        key = pin["board"], pin["task"]
+        with closing(connect(cfg["boards"][key[0]])) as db:
+            row = db.execute(
+                "SELECT status,assignee FROM tasks WHERE id=?", (key[1],)
+            ).fetchone()
+        if (
+            not row
+            or row[0] not in ("ready", "running", "done")
+            or row[1] != pin["owner"]
+        ):
+            raise RuntimeError("Admission not confirmed")
+        path = root / "reserves.json"
+        pins = read(path)
+        pins.pop(":".join(key))
+        save(path, pins)
+        admitted.add(pin["owner"])
+        data = report(cfg, root)
+    return data
+
+
 def tick(cfg, root, now):
     """Run one live planning and admission cycle under the coordinator lock."""
     with locked(root):
         request_plan(cfg, root, report(cfg, root), now)
-        data, pool = assess(cfg, root)
         event = root / "completion"
         observed = event.stat().st_mtime_ns if event.exists() else 0
-        # Bound CLI latency. Recheck portfolio and pin immediately before admission.
-        admitted = set()
-        deadline = time.monotonic() + 75
-        for pin in pool:
-            if time.monotonic() >= deadline:
-                break
-            if pin["owner"] in admitted:
-                continue
-            if data["staff"][pin["owner"]]["status"] != "idle":
-                continue
-            fresh, valid = assess(cfg, root)
-            if pin not in valid or fresh["staff"][pin["owner"]]["status"] != "idle":
-                continue
-            release(cfg, pin)
-            key = pin["board"], pin["task"]
-            with closing(connect(cfg["boards"][key[0]])) as db:
-                row = db.execute(
-                    "SELECT status,assignee FROM tasks WHERE id=?", (key[1],)
-                ).fetchone()
-            if (
-                not row
-                or row[0] not in ("ready", "running", "done")
-                or row[1] != pin["owner"]
-            ):
-                raise RuntimeError("Admission not confirmed")
-            path = root / "reserves.json"
-            pins = read(path)
-            pins.pop(":".join(key))
-            save(path, pins)
-            admitted.add(pin["owner"])
-            data = report(cfg, root)
+        data = admit(cfg, root)
         path = root / "gaps.json"
         prev = read(path)
         current = {}
