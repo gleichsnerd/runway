@@ -37,3 +37,24 @@ class Release(unittest.TestCase):
         for bad in ('{}', '{"at":1,"at":2}', ' ' * 65537):
             with self.assertRaises(ValueError):
                 plugin.continuity_cli.inspect(bad)
+
+    def test_cli_distinguishes_known_empty_from_missing(self):
+        import io
+        from unittest.mock import patch
+        import test_handoff
+        import test_initiative_continuity as fixtures
+        import sys
+        plugin = sys.modules[test_handoff.handoff.__package__]
+        from unittest.mock import Mock
+        plugin.register(Mock())
+        expected, cut = fixtures.empty()
+        data = dict(scenario=fixtures.scenario(expected), cuts=[cut], at=1000)
+        with patch('sys.stdin') as stream, patch('sys.stdout', new_callable=io.StringIO) as output:
+            stream.buffer.read.return_value = json.dumps(data).encode()
+            plugin.continuity_cli.run(None)
+            self.assertEqual(json.loads(output.getvalue())['scopes'][0]['status'], 'fixture_known_empty')
+            data['cuts'] = []
+            stream.buffer.read.return_value = json.dumps(data).encode()
+            with self.assertRaises(SystemExit) as refused:
+                plugin.continuity_cli.run(None)
+            self.assertEqual(refused.exception.code, 2)

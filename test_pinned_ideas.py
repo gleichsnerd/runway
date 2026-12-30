@@ -5,6 +5,7 @@ import unittest
 import test_desktop
 
 
+@unittest.skipUnless(test_desktop.HOST, 'Pinned fixture needs the Hermes Desktop host')
 class PinnedIdeas(unittest.TestCase):
     def test_public_readback_matches_original_stored_item_without_new_authority(self):
         fixture = test_desktop.Screen('test_page')

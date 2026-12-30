@@ -102,6 +102,22 @@ def findings(result):
 
 
 class ContinuityTests(unittest.TestCase):
+    def test_acceptance_requires_every_upstream_return(self):
+        expected, cut, addresses = next_states()
+        middle, leaf = (A, 'fx:middle'), (A, 'fx:leaf')
+        graph = cut['graph']['rows']
+        graph['tasks'][-1]['deps'] = (middle,)
+        graph['tasks'] += (task(middle, deps=(leaf,), stage='returned'),
+                           task(leaf, stage='returned'))
+        work, done = expected['topology']
+        expected['topology'] = (work, (*done[:3], (middle,)),
+                                (middle, None, None, (leaf,)), (leaf, None, None, ()))
+        self.assertEqual(findings(one(expected, cut))[addresses['finish']]['state'], 'finished')
+        graph['tasks'][-1]['stage'] = 'running'
+        result = one(expected, cut)
+        self.assertNotEqual(findings(result)[addresses['finish']]['state'], 'finished')
+        self.assertEqual(result['counts']['orphaned'], 1)
+
     def test_queued_join_exposes_both_unplanned_arms(self):
         expected, cut = queued()
         result = replay(scenario(expected), (cut,), at=1000)

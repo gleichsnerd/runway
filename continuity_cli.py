@@ -35,5 +35,6 @@ def run(_args):
         print(json.dumps(dict(advisory_only=True, runtime_attestation=False, reason='invalid-input')))
         raise SystemExit(2) from None
     if report['reason'] or not report['scopes'] or any(
-            scope['status'] != 'fixture_evaluated' for scope in report['scopes']):
+            scope['status'] not in ('fixture_evaluated', 'fixture_known_empty')
+            for scope in report['scopes']):
         raise SystemExit(2)

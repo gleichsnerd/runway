@@ -392,7 +392,7 @@ def _finished(rule, row, linked, tasks, refs):
         if (task['key'] == row.get('task') and task['stage'] == 'returned' and
                 _id(task.get('owner')) and _id(row.get('reviewer')) and row['reviewer'] != task['owner'] and
                 row.get('attempt') == task['attempt'] and row.get('revision') == task['revision'] and
-                all(tasks[leg]['stage'] == 'returned' for leg in task['deps'])):
+                _prerequisites_returned(task['deps'], tasks)):
             return _finding(rule, 'finished', 'exact_acceptance', owner=task['owner'],
                             refs=(*refs, task['key'], row['key']))
     return None
