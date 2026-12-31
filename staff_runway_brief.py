@@ -21,6 +21,16 @@ def brief(root, now):
 
 def planning_brief(root, now):
     report = brief(root, now)
+    if 'execution' in report:
+        try:
+            cfg = json.loads((root / 'config.json').read_text())
+            selected = cfg.get('execution_mode', 'parallel')
+            if (selected not in ('parallel', 'serial')
+                    or selected != report['execution']['configured']
+                    or ('managed_ready' in cfg and cfg['managed_ready']['until'] <= now)):
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {'wakeAgent': True, 'fault': 'execution-policy-changed'}
     if "fault" not in report:
         report["planning"] = {"contract": 1, "command": "runway-advise"}
     return report

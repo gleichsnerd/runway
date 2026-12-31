@@ -15,12 +15,100 @@ else:
 JOURNAL = 'ready-claims.json'
 
 
+def mode(cfg):
+    value = cfg.get('execution_mode', 'parallel')
+    if value not in ('serial', 'parallel'):
+        raise ValueError('execution_mode must be parallel or serial')
+    return value
+
+
+def execution(api, cfg, root, jobs):
+    """Configured preference vs effective admission. Never a dispatch grant."""
+    selected = mode(cfg)
+    report = dict(configured=selected, effective=selected, restrictions=[])
+    issues = report['restrictions']
+    if 'managed_ready' not in cfg:
+        if (root / JOURNAL).exists():
+            report['effective'] = 'blocked'
+            issues.append('pending-journal')
+        else:
+            report['effective'] = 'serial'
+            if selected == 'parallel':
+                issues.append('resource-policy-missing')
+        return report, set()
+    policy = cfg['managed_ready']
+    try:
+        check(type(policy) is dict and type(policy.get('until')) is int)
+        if policy['until'] <= api.time.time():
+            issues.append('expired-policy')
+        if policy.get('exclusive') is not True:
+            issues.append('exclusive-control-unverified')
+        check(not issues and isinstance(policy['permits'], dict))
+        owners, _ = inventory(api, cfg, root, jobs)
+    except INVALID:
+        report['effective'] = 'blocked'
+        if not issues:
+            issues.append('policy-or-occupancy-unverified')
+        return report, set()
+    overlap = {owner for owner, count in owners.items() if count > 1}
+    if selected == 'serial' and overlap:
+        issues.append('draining-overlap')
+    if not policy['permits'] and not policy.get('review_template'):
+        issues.append('no-authorized-claims')
+        report['effective'] = 'blocked'
+    if sum(owners.values()) >= policy['limits']['slots']:
+        issues.append('portfolio-full')
+    return report, overlap if selected == 'parallel' else set()
+
+
 def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def _permit(policy, pin):
+    if 'review' not in pin:
+        return policy['permits'][pin['digest']]
+    check(pin['digest'] not in policy['permits'] and pin['board'] == policy['board'])
+    template = policy['review_template']
+    check(set(template) == {'resources', 'cost'})
+    review = pin['review']
+    check(review['scope'] == _digest([policy['board'], policy['epoch'], template, pin['digest']]))
+    return dict(template, task=pin['task'], owner=pin['owner'], kind='review',
+                context=pin['digest'], artifact=review['artifact'], author=review['author'])
+
+
+def review_pin(api, cfg, pin, review):
+    """Coordinator supplies a verified immutable artifact and its independent author."""
+    try:
+        policy = cfg['managed_ready']
+        check(policy['exclusive'] is True and type(policy['until']) is int and api.time.time() < policy['until'])
+        reference(policy['epoch'])
+        artifact, author = review
+        reference(author)
+        check(author.casefold() != pin['owner'].casefold())
+        scope = _digest([policy['board'], policy['epoch'], policy['review_template'], pin['digest']])
+        issued = dict(pin, review=dict(author=author, artifact=artifact, scope=scope))
+        claim = _claim(policy, issued)
+        plan = Plan(dict(policy=dict(limits=policy['limits']), now=0, steps=[dict(key=pin['task'])],
+                         portfolio=dict(complete=True, as_of=0, active={}, claims={pin['task']: claim})), set())
+        check(plan.reserve(claim) is None)
+        return issued
+    except INVALID as exc:
+        raise ValueError('Review requires current authority, independent author and valid read-only template') from exc
+
+
+def verify_pin(api, cfg, pin):
+    try:
+        expected = api.fingerprint(cfg, pin['board'], pin['task'])
+        if 'review' in pin:
+            expected = review_pin(api, cfg, expected, (pin['review']['artifact'], pin['review']['author']))
+        check(expected == pin)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError('Invalid reserve') from exc
+
+
 def _claim(policy, pin):
-    item = policy['permits'][pin['digest']]
+    item = _permit(policy, pin)
     check(item['task'] == pin['task'] and item['owner'] == pin['owner'])
     reference(item['owner'])
     if item['kind'] == 'review':
@@ -94,7 +182,7 @@ def inventory(api, cfg, root, jobs, candidate=None):
         check(entry['identity'] == _identity(api, spec, key))
         check(entry['scope'] == _digest([cfg['boards'], cfg['coordinator'], policy['epoch']]))
         claim = _claim(policy, pin)
-        check(entry['permit'] == _digest(policy['permits'][pin['digest']]))
+        check(entry['permit'] == _digest(_permit(policy, pin)))
         active[key] = claim
         owners[owner] += 1
     for (scope, task), (status, owner) in jobs.items():
@@ -103,6 +191,7 @@ def inventory(api, cfg, root, jobs, candidate=None):
     proposals = {}
     if candidate:
         check(candidate['board'] == board and candidate['task'] not in ledger)
+        check(mode(cfg) == 'parallel' or not owners[candidate['owner']])
         # The next scan must be able to validate the entire projected portfolio.
         check(len(active) < 256)  # resource_plan.Plan inventory bound, not an owner cap
         proposals[candidate['task']] = _claim(policy, candidate)
@@ -119,8 +208,7 @@ INVALID = (KeyError, ValueError, TypeError, AttributeError, IndexError, OSError,
 
 def parallel(api, cfg, root, jobs):
     try:
-        owners, _ = inventory(api, cfg, root, jobs)
-        return {key for key, count in owners.items() if count > 1}
+        return execution(api, cfg, root, jobs)[1]
     except INVALID:
         return set()
 
@@ -135,8 +223,8 @@ def reserve(api, cfg, root, pin):
         _, ledger = inventory(api, cfg, root, jobs, pin)
         ledger[pin['task']] = dict(pin=pin, identity=_identity(api, spec, pin['task']),
                                    scope=_digest([cfg['boards'], cfg['coordinator'], policy['epoch']]),
-                                   permit=_digest(policy['permits'][pin['digest']]))
-        check(api.fingerprint(cfg, pin['board'], pin['task']) == pin)
+                                   permit=_digest(_permit(policy, pin)))
+        verify_pin(api, cfg, pin)
         check(api.time.time() < policy['until'])
     except INVALID:
         return False

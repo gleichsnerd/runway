@@ -4,7 +4,7 @@
 
 **One team, multiple Kanban boards.** Runway helps [Hermes Agent](https://hermes-agent.nousresearch.com/docs) coordinate shared workers across projects.
 
-When two projects need the same reviewer, Runway normally keeps the second review on hold while the first is in progress. Once the reviewer is free, Runway can release the preapproved task, unless another assignment is already waiting. Hermes handles dispatch.
+**Parallel is the default preference.** Run `hermes runway mode` to see the configured and effective modes and any restrictions. `hermes runway mode serial` opts out; `hermes runway mode parallel` restores resource-based admission. These commands never dispatch tasks.
 
 [Setup](OPERATIONS.md#install) · [Automatic handoffs](OPERATIONS.md#enroll-one-task) · [Troubleshooting](OPERATIONS.md#troubleshooting) · [MIT license](LICENSE)
 
@@ -41,7 +41,7 @@ Look for workers with competing assignments, tasks without owners and queues abo
 
 Runway Doctor checks the active profile by default. The staffing report now flags [missing corrections and provider failures](HANDOFF.md) even when the roster looks covered. A content refusal calls for reassessment, not an automatic retry. Provider diagnostics depend on recorded evidence. They do not control host fallback or change credentials.
 
-**Serial admission remains the default.** [Managed Ready](OPERATIONS.md#managed-ready-admission-candidate-disabled-by-default) is an opt-in mode for an exclusively controlled portfolio. It admits independent reserves against shared resource limits, with no fixed assignment count per specialist. Runway uses the existing coordinator lock and standard unblock command. It cannot police competing manual promotions, create isolated sessions or override host capacity. Leave it off when these prerequisites are unproven. Live worker overlap is a separate post-install check.
+[Execution mode](OPERATIONS.md#execution-mode) controls whether independent approved work can overlap for one specialist. Only a verified, exclusively managed portfolio can admit work in parallel. Without a resource policy the effective mode is serial. Incomplete or expired managed evidence blocks admission. Hermes controls worker startup; a Ready card is not proof of overlap.
 
 [Blocker recovery](HANDOFF.md) recommends alternatives, redesign or escalation for supplied unresolved outcomes. It does not lift holds or notify anyone. Try `hermes runway-continuity < continuity.example.json` from this checkout with the plugin enabled. The example reports one orphaned initiative even though there are no cards. This command checks supplied synthetic inventory, not live boards. Exit 0 means the snapshot was evaluated (including an explicitly verified empty inventory), not that there are no gaps; invalid or incomplete evidence exits 2. It never authorizes work.
 

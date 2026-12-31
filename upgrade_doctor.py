@@ -494,7 +494,7 @@ def policy_drift(root, cfg):
     if not (root.parent / 'cron' / 'jobs.json').exists():
         return []
     report = dict(findings=[], changes=[], version='1.1.0-rc.8',
-                  activation={'configured': bool(cfg.get('managed_ready'))})
+                  execution={'configured': cfg.get('execution_mode', 'parallel')})
     notices = set()
     def warn(code, _):
         if code.startswith('legacy-') or code in ('jobs-unavailable', 'stale-template'):
@@ -509,7 +509,7 @@ def _compare(docs, report):
         finding = dict(code=code, source=source, line=line, suggestion=suggestion)
         if finding not in report['findings']:
             report['findings'].append(finding)
-    _policy(docs, flag, report['activation']['configured'])
+    _policy(docs, flag, report['execution']['configured'] == 'parallel')
 
 
 def _bound(db, task, attempt, observed_at):
@@ -587,11 +587,12 @@ def _observe(api, cfg, root, warn, report, observed_at):
     api.ready_gate._verify_occupancy(api, cfg['boards'], jobs)
     if cfg != api.load(root):
         raise ValueError
-    if 'managed_ready' in cfg:
-        try:
-            api.ready_gate.inventory(api, cfg, root, jobs)
-        except api.ready_gate.INVALID:
-            warn('admission-unverified', 'Reconcile active claims, board scope and resource policy.')
+    execution, _ = api.ready_gate.execution(api, cfg, root, jobs)
+    report['execution'] = execution
+    if execution['effective'] != 'parallel':
+        report['activation']['enabled'] = False
+    if execution['effective'] == 'blocked':
+        warn('admission-unverified', 'Reconcile active claims, board scope and resource policy.')
     report['capacity'] = dict(without_ready_or_running=len(set(cfg['staff']) - busy),
                               interrupted=interrupted, terminal_without_successor=None)
     if complete_links:
@@ -608,7 +609,7 @@ def _observe(api, cfg, root, warn, report, observed_at):
     parallel = sum(count > 1 for count in owners.values())
     if running > bound:
         warn('missing-bind', 'A running claim has no matching worker bind. Verify before retrying.')
-    if parallel and 'managed_ready' not in cfg:
+    if parallel and report['execution']['effective'] != 'parallel':
         warn('serial-conflict', 'Multiple bound runs observed under serial admission. Reconcile claims.')
     return dict(ready=ready, running=running, bound=bound, parallel_owners=parallel)
 
@@ -654,7 +655,8 @@ def _runtime(api, root, cfg):
     policy = cfg.get('managed_ready')
     if not state['configured']:
         state['enabled'] = False
-        warn('not-configured', 'Serial admission is the default. Managed Ready is not configured.')
+        if api.ready_gate.mode(cfg) == 'parallel':
+            warn('not-configured', 'Parallel requested; verified resource policy unavailable. Serial only.')
         if (root / 'ready-claims.json').exists():
             warn('pending-journal', 'Reconcile the retained claim journal before serial admission.')
     elif not isinstance(policy, dict) or type(policy.get('until')) is not int:
@@ -857,6 +859,11 @@ def _current(apply, preview, tokens=()):
 
 def render(report):
     lines = ['Runway Doctor · ' + report.get('version', 'version unavailable')]
+    if 'execution' in report:
+        execution = report['execution']
+        lines.append('Execution: {configured} configured, {effective} effective'.format(**execution))
+        if execution['restrictions']:
+            lines.append('Restrictions: ' + ', '.join(execution['restrictions']))
     if 'boards' in report:
         lines.append(f"{report['boards']} board(s), {report['specialists']} configured specialists")
     if 'observed' in report:

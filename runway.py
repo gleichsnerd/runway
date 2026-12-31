@@ -26,6 +26,7 @@ def home():
 
 def load(root):
     cfg = json.loads((root / "config.json").read_text())
+    ready_gate.mode(cfg)
     if not cfg["boards"] or not cfg["staff"] or not 1 <= cfg["target"] <= 10:
         raise ValueError("Invalid roster or target")
     for key in [*cfg["boards"], *cfg["staff"], cfg["coordinator"]]:
@@ -136,9 +137,14 @@ def fingerprint(cfg, board, task):
         }
 
 
-def reserve(cfg, root, board, task):
+def reserve(cfg, root, board, task, review=None):
     with locked(root):
         pin = fingerprint(cfg, board, task)
+        if review is not None:
+            if (os.environ.get('HERMES_KANBAN_TASK') or os.environ.get('HERMES_KANBAN_BOARD')
+                    or os.environ.get('HERMES_PROFILE') not in (None, '', cfg['coordinator'])):
+                raise ValueError('Only the coordinator can register a review')
+            pin = ready_gate.review_pin(sys.modules[__name__], cfg, pin, review)
         path = root / "reserves.json"
         pool = read(path)
         key = board + ":" + task
@@ -250,13 +256,12 @@ def assess(cfg, root, now=None):
         if jobs.get((board, task), (None,))[0] in ("ready", "running"):
             continue
         try:
-            if pin != fingerprint(cfg, board, task):
-                raise ValueError("Changed")
+            ready_gate.verify_pin(sys.modules[__name__], cfg, pin)
         except (KeyError, ValueError):
             invalid += 1
             continue
         available.append(pin)
-    paired = ready_gate.parallel(sys.modules[__name__], cfg, root, jobs) if 'managed_ready' in cfg else set()
+    execution, paired = ready_gate.execution(sys.modules[__name__], cfg, root, jobs)
     staff = {}
     for owner in cfg["staff"]:
         work = {k: v[0] for k, v in jobs.items() if v[1] == owner}
@@ -298,6 +303,7 @@ def assess(cfg, root, now=None):
         }
     gap = missing or invalid or any(s["status"] != "covered" for s in staff.values())
     summary = {
+        "execution": execution,
         "wakeAgent": bool(gap),
         "staff": staff,
         "unowned": missing,
@@ -504,6 +510,10 @@ def admit(cfg, root):
         if time.monotonic() >= deadline:
             break
         managed = "managed_ready" in cfg
+        if (root / 'config.json').exists() and load(root) != cfg:
+            raise RuntimeError('Execution policy changed; recheck before admission')
+        if data['execution']['effective'] == 'blocked':
+            break
         if not managed and (pin["owner"] in admitted or data["staff"][pin["owner"]]["status"] != "idle"):
             continue
         fresh, valid = assess(cfg, root)
@@ -571,13 +581,49 @@ def _doctor():
     return upgrade_doctor
 
 
+def set_mode(root, value):
+    """Change only the preference between coordinator cycles; never grant capacity."""
+    ready_gate.mode({'execution_mode': value})
+    if (root.resolve() != root.absolute() or root.stat().st_uid != os.geteuid()
+            or root.stat().st_mode & 0o022 or (root / 'lock').is_symlink()
+            or any(os.environ.get(key) for key in ('HERMES_KANBAN_TASK', 'HERMES_KANBAN_BOARD',
+                                                   'HERMES_KANBAN_DB', 'HERMES_KANBAN_HOME'))):
+        raise ValueError('Use a private coordinator profile outside a worker')
+    path = root / 'config.json'
+    doctor = _doctor()
+    with locked(root):
+        original = doctor._config(path)
+        cfg = doctor._decode(original)
+        if cfg != load(root) or os.environ.get('HERMES_PROFILE') not in (None, '', cfg['coordinator']):
+            raise ValueError('Check the coordinator profile and configuration')
+        if cfg.get('execution_mode') == value:
+            return
+        updated = dict(cfg, execution_mode=value)
+        raw = (json.dumps(updated, sort_keys=True, allow_nan=False) + '\n').encode()
+        if doctor._decode(raw) != updated or len(raw) > doctor.LIMIT:
+            raise ValueError('Invalid updated configuration')
+        staged = doctor._stage(root, raw)
+        try:
+            if doctor._config(path) != original or doctor._config(staged) != raw:
+                raise ValueError('Concurrent configuration change')
+            os.replace(staged, path)
+            if doctor._config(path) != raw or load(root) != updated:
+                raise RuntimeError('Check the stored execution mode')
+        finally:
+            staged.unlink(missing_ok=True)
+
+
 def args(parser):
     commands = parser.add_subparsers(dest='operation')
     commands.add_parser('status', help='Report staffing (default)')
+    mode = commands.add_parser('mode', help='Show or set execution preference; never dispatch')
+    mode.add_argument('value', nargs='?', choices=['parallel', 'serial'])
     commands.add_parser('tick', help='Run a coordinator cycle')
     reserve_parser = commands.add_parser('reserve', help='Register an approved reserve')
     reserve_parser.add_argument('board')
     reserve_parser.add_argument('task')
+    reserve_parser.add_argument('--review', nargs=2, metavar=('SHA256', 'AUTHOR'),
+                                help='Register verified read-only work against the approved review template')
     doctor = commands.add_parser('doctor', help='Diagnose the current installation or apply safe repairs')
     _doctor().setup(doctor)
     doctor.set_defaults(runway_doctor=True)
@@ -587,9 +633,15 @@ def run(ns):
     if ns.operation == 'doctor':
         return _doctor().run(ns)
     root = home()
+    if ns.operation == 'mode':
+        if ns.value is not None:
+            set_mode(root, ns.value)
+        cfg = load(root)
+        print(json.dumps(report(cfg, root)['execution'], sort_keys=True))
+        return
     cfg = load(root)
     if ns.operation == "reserve":
-        reserve(cfg, root, ns.board, ns.task)
+        reserve(cfg, root, ns.board, ns.task, review=ns.review)
     result = (
         tick(cfg, root, int(time.time()))
         if ns.operation == "tick"

@@ -10,6 +10,10 @@ Doctor reads the loaded plugin manifest and active Runway settings. It checks re
 
 It compares registered workspace AGENTS.md and the active profile's planner and watch prompts. Discovery recognizes the standard parallel_capacity.py and portfolio_watch.py scripts or explicit `[runway:planner]` and `[runway:watch]` sections. Unrecognized or ambiguous jobs are reported instead of guessed. Policy checks are text heuristics, not proof that a worker loaded the instructions.
 
+## Execution preference
+
+`hermes runway doctor` shows the configured preference, effective admission mode and restrictions from the same gate as `hermes runway status`. The default preference is parallel. Missing resource authority means serial fallback; invalid inventory blocks managed admission. A parallel preference or a valid policy is not evidence of overlapping workers. `--fix` never selects a mode. Change the preference with `hermes runway mode serial` or `hermes runway mode parallel`.
+
 ## What changes
 
 Safe configuration repairs materialize only the existing implicit escalation and planning cooldown defaults. A missing authorization, serial ceiling, failed claim, interrupted assignment or missing successor is a finding, never an instruction to override a hold. Job repairs require the Hermes scheduler to identify the job owner as `staff-runway`, a single recognized generated block and the compatible local scheduler lock and writer. Only that block is regenerated. Custom text, job IDs, cadence, delivery, AGENTS.md, admission and deployment settings are not edited. No other profiles are targeted.
