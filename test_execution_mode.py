@@ -182,3 +182,11 @@ class Execution(unittest.TestCase):
         self.cfg['execution_mode'] = 'serial'
         api.save(state / 'config.json', self.cfg)
         self.assertNotIn('serial-policy', api.report(self.cfg, state, 100).get('policy_drift', []))
+
+    def test_missing_current_configuration_cannot_reuse_stored_preference(self):
+        from staff_runway_brief import planning_brief
+        api.save(self.root / 'last.json', dict(checked=100, wakeAgent=False, execution=self.status()))
+        closed = planning_brief(self.root, 101)
+        self.assertTrue(closed['wakeAgent'])
+        self.assertNotIn('execution', closed)
+        self.assertNotIn('planning', closed)

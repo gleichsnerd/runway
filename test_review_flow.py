@@ -18,6 +18,7 @@ class ReviewFlow(unittest.TestCase):
         self.addCleanup(self.db.close)
         self.cfg = dict(coordinator='lead', staff=['reviewer'], target=1,
                         boards=dict(team=dict(db=str(self.root / 'board.db'), project='demo')))
+        runway.save(self.root / "config.json", self.cfg)
         self.db.executescript("""
             CREATE TABLE tasks(id PRIMARY KEY, status, assignee, project_id DEFAULT 'demo',
                                created_by DEFAULT 'lead', idempotency_key, current_run_id, claim_lock);
