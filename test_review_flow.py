@@ -127,3 +127,36 @@ class ReviewFlow(unittest.TestCase):
         self.assertEqual((first['linked'], first['action']), ('check', 'resolve-blocker'))
         self.assertEqual((second['task'], second['action']), ('check', 'link-correction'))
         self.assertNotEqual(first['key'], second['key'])
+
+    def test_planner_not_watch_owns_missed_handoff_and_wakes_once_per_transition(self):
+        from unittest.mock import patch
+        def cycle(at):
+            with patch.object(runway.time, 'time', return_value=at):
+                return runway.tick(self.cfg, self.root, at)
+        first = cycle(120)
+        item, = first['review_flow']
+        self.assertEqual(item['allocator'], 'shared-planner')
+        self.assertEqual(item['watch'], 'verify-only')
+        self.assertEqual(item['review_key'], item['key'] + '-review')
+        self.assertTrue(first['transition'])
+        self.assertFalse(cycle(699)['transition'])
+        missed = cycle(700)
+        self.assertTrue(missed['transition'])
+        self.assertEqual(missed['correction_escalations'][0]['since'], 100)
+        same = cycle(800)
+        self.assertFalse(same['transition'])
+        self.assertTrue(same['wakeAgent'])
+        self.assertEqual(same['correction_escalations'], missed['correction_escalations'])
+
+    def test_self_owned_staging_needs_an_executor_not_a_second_card(self):
+        key = self.read(200)['review_flow'][0]['key']
+        self.db.execute("INSERT INTO tasks(id,status,assignee,idempotency_key) VALUES('fix','blocked','lead',?)",
+                        (key,))
+        self.db.commit()
+        report = self.read(300)
+        item, = report['review_flow']
+        self.assertEqual(item['action'], 'reconcile-owner')
+        self.assertEqual(item['linked'], 'fix')
+        self.assertEqual(report['correction_escalations'][0]['reason'], 'executor-required')
+        self.assertFalse(item['authorized'])
+        self.assertNotIn('attended', item['next'])

@@ -7,3 +7,5 @@ Use the current execution.effective and execution.restrictions from Runway for p
 Identify conflicts, missing owners, blocked handoffs and roles below the configured target. Distinguish queued work from actual pickup. For each gap suggest a useful next assignment, owner, dependencies and acceptance check, or state the constraint. Never invent work to fill a quota.
 
 This example is advisory only. Do not create, edit, unblock, reserve or dispatch tasks, modify files or contact external services. Return a short private report only for actionable gaps or decisions. Otherwise return [SILENT].
+
+On each pass inspect review_flow and correction_escalations even without new intake. The shared planner alone routes corrections. The delivery watch verifies progress, never assigns work. Reconcile the stable task/run key with existing assignments before suggesting one scoped correction for the original producer. If the coordinator produced it, verify direct progress or flag the precise missing executor immediately. Keep holds and require fresh independent review on changed evidence. This advisory input is not permission to mutate the board.

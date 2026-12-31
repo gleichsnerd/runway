@@ -20,7 +20,7 @@ class Route(unittest.TestCase):
         self.failure('Our servers are currently overloaded. Please try again later.')
 
     def scan(self, at, outcome=False):
-        with patch.object(recovery, '_probe', return_value=outcome) as probe:
+        with patch.object(recovery, '_probe', return_value=at if outcome else False) as probe:
             with api.locked(self.root):
                 recovery.advance(api, self.cfg, self.root, at)
             item, = api.report(self.cfg, self.root, at)['provider_recovery']
@@ -86,7 +86,7 @@ class Route(unittest.TestCase):
                                       (dict(fetched_at='1970-01-01T00:00:01Z'), False),
                                       (dict(windows=[dict(used_percent=100)]), False)]:
                 cmd.return_value.stdout = json.dumps(dict(data, **changes))
-                self.assertIs(recovery._probe(api, self.cfg, item, 'openai-codex'), expected)
+                self.assertEqual(recovery._probe(api, self.cfg, item, 'openai-codex'), 161 if expected else False)
                 self.assertEqual(cmd.call_args.args[0], ['hermes','-p','reviewer','usage',
                                                         '--provider','openai-codex','--json'])
 
@@ -124,7 +124,7 @@ class Resume(unittest.TestCase):
             with self.one:
                 self.one.execute("UPDATE tasks SET status='ready' WHERE id=?", (pin['task'],))
         with patch.object(api.time, 'time', return_value=at), patch.object(
-                recovery, '_probe', return_value=ok), patch.object(api, 'release', side_effect=send) as cli:
+                recovery, '_probe', return_value=at if ok else False), patch.object(api, 'release', side_effect=send) as cli:
             api.tick(self.cfg, self.root, at)
             return cli.call_count
 
@@ -236,8 +236,37 @@ class Resume(unittest.TestCase):
 
     def test_primary_changed_since_preflight_requires_new_evidence(self):
         self.arm()
-        with patch.object(recovery, '_probe', return_value=True):
+        with patch.object(recovery, '_probe', return_value=165):
             recovery.advance(api, self.cfg, self.root, 165)
         self.cfg['provider_checks']['dev']['primary'] = 'anthropic'
         api.save(self.root / 'config.json', self.cfg)
         self.assertEqual(self.cycle(175, True), 0)
+
+    def test_native_sample_age_at_final_admission(self):
+        self.arm()
+        data = dict(provider='openai-codex', fetched_at='1970-01-01T00:02:45Z',
+                    windows=[dict(used_percent=14)], unavailable_reason=None)
+        with patch.object(api, 'trusted_cli', return_value='hermes'), patch.object(
+                api.time, 'time', return_value=240), patch.object(subprocess, 'run') as cmd:
+            cmd.return_value.stdout = json.dumps(data)
+            recovery.advance(api, self.cfg, self.root, 240)
+        path = self.root / recovery.JOURNAL
+        original = path.read_bytes()
+        self.assertEqual(self.cycle(260, False), 0)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.cycle(255, False), 0)
+        self.assertEqual(self.cycle(254, False), 1)
+
+    def test_hidden_attempt_on_observe_only_board_stops_recovery(self):
+        self.arm()
+        self.two.executescript("""
+            INSERT INTO tasks(id,status,assignee,current_run_id) VALUES('hidden','blocked','dev',42);
+            INSERT INTO task_runs VALUES(42,'hidden','dev','running',NULL);
+        """)
+        self.assertEqual(self.cycle(165, True), 0)
+        path = self.root / recovery.JOURNAL
+        self.assertFalse(any('intent' in x for x in api.read(path).values()))
+        self.two.executescript('UPDATE tasks SET current_run_id=NULL;')
+        self.assertEqual(self.cycle(170, True), 0)
+        self.two.executescript("UPDATE task_runs SET status='done',ended_at=175;")
+        self.assertEqual(self.cycle(180, True), 1)

@@ -192,13 +192,21 @@ def _probe(api, cfg, item, provider):
         result = _record(proc.stdout)
         fetched = datetime.datetime.fromisoformat(result['fetched_at'].replace('Z', '+00:00'))
         windows = result['windows']
-        return bool(result['provider'] == provider and not result['unavailable_reason']
-                    and fetched.tzinfo and 0 <= api.time.time() - fetched.timestamp() <= 90
+        valid = bool(result['provider'] == provider and not result['unavailable_reason']
+                    and fetched.tzinfo and 0 <= api.time.time() - fetched.timestamp() < 90
                     and isinstance(windows, list) and windows and all(
                         type(w['used_percent']) in (float, int) and 0 <= w['used_percent'] < 100
                         for w in windows))
+        return fetched.timestamp() if valid else False
     except (KeyError, ValueError, TypeError, AttributeError, OSError, OverflowError, subprocess.SubprocessError):
         return False
+
+
+def _fresh(record, now):
+    sample = record.get('sample_at')
+    return (record.get('available') is True and type(sample) in (int, float)
+            and type(record.get('at')) is int and 0 <= now - record['at'] < 90
+            and 0 <= now - sample < 90)
 
 
 def _state(cfg, item, record, now):
@@ -222,7 +230,7 @@ def _state(cfg, item, record, now):
         return 'escalate', 'verify-account'
     if item['overdue']:
         return 'escalate', 'deadline'
-    if record.get('available') and record['run'] == item['latest_run'] and 0 <= now - record['at'] < 90:
+    if _fresh(record, now) and record['run'] == item['latest_run']:
         return 'reconcile', 'check-effects-and-authority'
     if attempts >= 3:
         return 'escalate', 'check-budget'
@@ -239,7 +247,7 @@ def annotate(api, cfg, root, items, now):
         record = journal.get(item['key'], {})
         state, reason = _state(cfg, item, record, now)
         item.update(recovery_state=state, reason=reason, checks=record.get('checks', 0),
-                    primary_check=('available' if record.get('available') else
+                    primary_check=('available' if _fresh(record, now) else
                                    'unavailable' if record.get('checks') else 'not-checked'))
         if reason == 'reconcile-pickup':
             item['successor'] = record['intent']
@@ -280,7 +288,8 @@ def advance(api, cfg, root, now):
         journal[key] = record
         api.save(path, journal)
         available = _probe(api, cfg, item, primary)
-        record.update(checking=False, available=available is True)
+        valid = type(available) in (int, float)
+        record.update(checking=False, available=valid, sample_at=available if valid else None)
         api.save(path, journal)
         return
 
@@ -336,9 +345,23 @@ def eligible(api, cfg, root, pin, permit, now, charge=False):
         return False
     if (record['run'] != int(permit['source'][1]) or record['profile'] != pin['owner']
             or record['primary'] != cfg['provider_checks'][pin['owner']]['primary']
-            or not 0 <= now - record['at'] < 90 or record.get('checking')):
+            or not _fresh(record, api.time.time() if charge else now) or record.get('checking')):
         return False
     if charge:
+        # Serial admission must also reconcile the run side of observe-only boards.
+        try:
+            jobs, edges, missing = api.snapshot(cfg)
+            api.ready_gate._verify_occupancy(api, cfg['boards'], jobs)
+            if missing or edges.get((pin['board'], pin['task'])) or cfg != api.load(root):
+                return False
+            if 'managed_ready' not in cfg and any(
+                    status in ('running', 'ready', 'review') and owner == pin['owner']
+                    for status, owner in jobs.values()):
+                return False
+        except api.ready_gate.INVALID:
+            return False
+        if not _fresh(record, api.time.time()):
+            return False
         record['intent'] = pin['task']
         api.save(path, journal)
     return True

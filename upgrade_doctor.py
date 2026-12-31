@@ -44,6 +44,12 @@ def _policy(data, flag, requested):
     uncapped = False
     for source in DOCS:
         for line, raw in enumerate(data[source].lower().splitlines(), 1):
+            if source in ('planner', 'watch') and (
+                    'the delivery watch owns corrections, not the planner' in raw or
+                    'the delivery supervisor coordinates corrections; the planner must not duplicate them' in raw
+                    and 'outside staff runway' not in raw):
+                flag('correction-owner-conflict', source, line,
+                     'Route correction assignments through the shared planner. The watch verifies pickup.')
             for clause in re.split(r'[.;\n]+', raw):
                 if (source == 'planner' and clause.strip() == _EXCEPTION.lower()
                         and _SCOPE in data[source] and _TARGET in data[source]):
@@ -379,6 +385,19 @@ def _active_job(job):
             and isinstance(state, str) and state.strip() == 'scheduled')
 
 
+_ROUTING = [
+    ('The delivery watch owns corrections, not the planner: one reproducible defect at a time to the '
+     'original owner, no duplicate or unchanged rejection retry.',
+     'Outside Staff Runway retain existing correction ownership. For Staff Runway the shared planner '
+     'alone allocates corrections to the original owner, one reproducible defect at a time. The watch '
+     'verifies pickup. No duplicate, unchanged rejection retry or permission change.'),
+    ('The delivery supervisor coordinates corrections; the planner must not duplicate them.',
+     'Outside Staff Runway retain existing correction ownership. For Staff Runway the shared planner '
+     'routes corrections. The delivery supervisor verifies scope and progress. Do not duplicate work.'),
+    ('Route corrections to the original owner then independent',
+     'For Staff Runway verify the planner routes corrections to the original owner then independent')]
+
+
 def _legacy(job, role):
     # One-time adoption of known clauses only, not ownership of a custom job.
     text = job.get('prompt')
@@ -386,8 +405,10 @@ def _legacy(job, role):
             or not _active_job(job)
             or not isinstance(job.get('id'), str) or not re.fullmatch('[a-zA-Z0-9_-]{1,64}', job['id'])
             or not isinstance(text, str) or len(text.encode()) > LIMIT or '[runway:' in text
-            or text.count(_SCOPE) != 1 or text.count(_OLD) != 1
-            or not any(line.startswith(_SCOPE) and _OLD in line for line in text.splitlines())):
+            or text.count(_SCOPE) != 1 or not any(line.startswith(_SCOPE) for line in text.splitlines())):
+        return None
+    ceiling = any(line.startswith(_SCOPE) and _OLD in line for line in text.splitlines())
+    if not ceiling and not any(old in text for old, _ in _ROUTING[:2]):
         return None
     rules = [(_OLD, _NEW),
              ('One active assignment per specialist; never interrupt running work.',
@@ -410,6 +431,9 @@ def _legacy(job, role):
         rules.append(('Shared planner owns subsequent non-reserve capacity checks and serial admission.',
                       'Shared planner owns subsequent non-reserve capacity checks and admission '
                       'under the applicable project rules.'))
+    if not ceiling:
+        rules = []
+    rules.extend(_ROUTING if role == 'watch' else _ROUTING[:2])
     changed = text
     lines = []
     edits = []
@@ -500,7 +524,7 @@ def policy_drift(root, cfg):
         if code.startswith('legacy-') or code in ('jobs-unavailable', 'stale-template'):
             notices.add(code)
     _policies(root, cfg, report, warn)
-    notices.update(f['code'] for f in report['findings'] if f['code'] in ('serial-policy', 'fixed-owner-cap'))
+    notices.update(f['code'] for f in report['findings'] if f['code'] in ('serial-policy', 'fixed-owner-cap', 'correction-owner-conflict'))
     return sorted(notices)
 
 

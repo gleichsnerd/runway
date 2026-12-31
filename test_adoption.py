@@ -150,3 +150,21 @@ class Adoption(unittest.TestCase):
         self.assertNotIn('watch', [c['source'] for c in result['changes']])
         with self.assertRaises(ValueError):
             doctor._replacement(job, 'watch', '1.1.0-rc.8')
+
+    def test_conflicting_correction_ownership_can_be_adopted_separately(self):
+        for job in self.jobs:
+            job['prompt'] = ('CANARY. The delivery watch owns corrections, not the planner: '
+                             'one reproducible defect at a time to the original owner, no duplicate '
+                             'or unchanged rejection retry.\nStaff Runway only · Independent cards '
+                             'and execution capacity (AGENTS.md). Preserve all holds.')
+        self.save()
+        report = self.invoke(status=1)
+        self.assertEqual({f['source'] for f in report['findings'] if f['code']=='correction-owner-conflict'},
+                         {'planner', 'watch'})
+        self.assertEqual(len(report.get('adoption', [])), 2)
+        self.assertIn('correction-owner-conflict', runway.report(self.cfg, self.state, 200)['policy_drift'])
+        for job in self.jobs:
+            job['prompt'] = ('The shared planner alone allocates corrections. '
+                             'The delivery watch verifies pickup and never allocates.')
+        self.save()
+        self.assertNotIn('correction-owner-conflict', [f['code'] for f in self.invoke(status=1)['findings']])

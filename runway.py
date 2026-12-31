@@ -170,7 +170,9 @@ _NEXT = {
                        'original producer within authority. If unavailable, record the owner, missing '
                        'decision and wake condition. Never assign work to the watch or retry rejected bytes.',
     'resolve-blocker': 'Name the unmet prerequisite, responsible owner and wake condition on the existing card.',
-    'reconcile-owner': 'Coordinator must reconcile the route or perform attended work; do not duplicate it.',
+    'reconcile-owner': 'Shared planner: verify the original producer and resolve the existing route now. '
+                       'Use authorized direct producer work or immediately escalate the missing executor '
+                       'with a wake condition. Do not duplicate the assignment or wait for the watch.',
     'verify-pickup': 'Check dispatch and the exact claim and worker bind. Do not start another attempt.',
     'verify-return': 'Verify the active correction returns changed evidence before scheduling review.',
     'verify-correction': 'Verify changed pins and independent review or link a fresh independent recheck.',
@@ -187,13 +189,15 @@ def _route(db, item, project, coordinator, now):
             return 'verify-correction' if review else 'link-correction'
         row = rows[0]
         if (len(rows) != 1 or row['project_id'] != project or row['created_by'] != coordinator
-                or not row['assignee'] or row['assignee'] == coordinator
+                or not row['assignee']
                 or row['id'] == item['task'] or row['status'] == 'archived'):
             return 'reconcile-owner'
         if review and row['assignee'] == producer:
             return 'reconcile-owner'
         item['linked'] = row['id']
         item['assigned'] = row['assignee']
+        if row['assignee'] == coordinator and (review or row['status'] != 'done'):
+            return 'reconcile-owner'
         if row['status'] == 'running':
             if _doctor()._bound(db, row['id'], row['current_run_id'], now):
                 return 'verify-return'
@@ -237,6 +241,7 @@ def _review_flow(cfg, now):
                 key = 'correction-' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
                 item = dict(board=board, task=row['card'], run=row['attempt'], since=since,
                             key=key, owner=cfg['coordinator'], action='link-correction',
+                            allocator='shared-planner', watch='verify-only', review_key=key + '-review',
                             overdue=now >= since + 600, authorized=False)
                 item['action'] = _route(db, item, spec['project'], cfg['coordinator'], now)
                 item['next'] = _NEXT[item['action']]
@@ -343,6 +348,12 @@ def assess(cfg, root, now=None):
     flow = review_actions(cfg, at, incidents)
     if flow:
         summary.update(wakeAgent=True, review_flow=flow[:32], review_flow_total=len(flow))
+        gaps = [dict(key=i['key'], owner=i['owner'], since=i['since'],
+                     reason='executor-required' if i['action']=='reconcile-owner' else i['action'])
+                for i in flow if i['action'] == 'reconcile-owner' or
+                (i['overdue'] and i['action'] not in ('verify-return', 'verify-verdict'))]
+        if gaps:
+            summary['correction_escalations'] = gaps[:32]
     drift = _doctor().policy_drift(root, cfg)
     if drift:
         summary.update(wakeAgent=True, policy_drift=drift)
@@ -616,7 +627,11 @@ def tick(cfg, root, now):
         previous = read(last)
         known = {item['key'] for item in previous.get('provider_escalations', [])}
         new = any(item['key'] not in known for item in data.get('provider_escalations', []))
-        data["transition"] = new or observed > previous.get("observed", 0)
+        previous_keys = {i['key'] for i in previous.get('review_flow', [])}
+        previous_gaps = {i['key'] for i in previous.get('correction_escalations', [])}
+        correction = (any(i['key'] not in previous_keys for i in data.get('review_flow', [])) or
+                      any(i['key'] not in previous_gaps for i in data.get('correction_escalations', [])))
+        data["transition"] = new or correction or observed > previous.get("observed", 0)
         save(last, dict(data, checked=now, observed=observed))
         return data
 
