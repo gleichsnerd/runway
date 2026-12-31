@@ -60,12 +60,59 @@ class Gate(unittest.TestCase):
                 r.admit(self.cfg, self.root)
             return [call.args[1]['task'] for call in send.call_args_list]
 
-    def test_only_two_ready_and_no_repeat(self):
-        for key in ('t_aaaaaaaa', 't_bbbbbbbb', 't_cccccccc'):
+    def test_projected_inventory_boundary(self):
+        keys = ['t_%08x' % i for i in range(257)]
+        ledger = {}
+        gate = r.ready_gate
+        for key in keys[:255]:
+            permit = self.stage(key)
+            policy = self.cfg['managed_ready']
+            pin = r.fingerprint(self.cfg, 'one', key)
+            ledger[key] = dict(pin=pin, permit=gate._digest(permit),
+                               identity=gate._identity(r, self.cfg['boards']['one'], key),
+                               scope=gate._digest([self.cfg['boards'], self.cfg['coordinator'],
+                                                   policy['epoch']]))
+            self.promote(self.cfg, pin)
+        policy['limits'] = {'slots': 300, 'cpu': 300}
+        r.save(self.root / gate.JOURNAL, ledger)
+        reserves = self.root / 'reserves.json'
+        r.save(reserves, {})
+        for key in keys[255:]:
             self.stage(key)
-        self.assertEqual(self.cycle(), ['t_aaaaaaaa', 't_bbbbbbbb'])
+        last = r.fingerprint(self.cfg, 'one', keys[-1])
+        self.assertEqual(self.report_status(), 'queued')
+        self.assertEqual(self.cycle(), [keys[255]])
+        self.assertEqual(set(r.read(self.root / gate.JOURNAL)), set(keys[:256]))
+        self.assertEqual(r.read(reserves), {'one:' + keys[-1]: last})
         self.assertEqual(self.cycle(), [])
+        self.assertEqual(r.fingerprint(self.cfg, 'one', keys[-1]), last)
+        self.assertEqual(self.one.execute('SELECT count(*) FROM task_runs').fetchone()[0], 0)
+        self.assertEqual(self.report_status(), 'queued')
+
+    def test_portfolio_slots_not_owner_count(self):
+        keys = ['t_' + char * 8 for char in 'abcde']
+        for key in keys:
+            self.stage(key)
+        self.cfg['managed_ready']['limits']['cpu'] = 8
+        self.assertEqual(self.cycle(), keys[:4])
+        self.assertEqual(self.cycle(), [])
+        self.assertEqual(self.report_status(), 'queued')
         self.assertEqual(r.report(self.cfg, self.root)['staff']['dev']['next'], 0)
+        with self.one:
+            self.one.execute("UPDATE tasks SET status='running',current_run_id=rowid WHERE status='ready'")
+            self.one.execute("INSERT INTO task_runs SELECT current_run_id,id,assignee,'running',NULL FROM tasks WHERE status='running'")
+        self.assertEqual(self.report_status(), 'parallel')
+        self.cfg['managed_ready']['limits']['slots'] = 5
+        self.assertEqual(self.cycle(), keys[4:])
+        self.assertEqual(self.report_status(), 'parallel')
+
+    def test_overlapping_writer_waits_but_next_disjoint_candidate_proceeds(self):
+        keys = ['t_' + char * 8 for char in 'abcde']
+        for key, resource in zip(keys, ('left', 'right', 'left', 'extra', 'last')):
+            self.stage(key, resource, 'write')
+        self.cfg['managed_ready']['limits']['cpu'] = 3
+        self.assertEqual(self.cycle(), [keys[0], keys[1], keys[3]])
+        self.assertEqual(self.cycle(), [])
 
     def test_disjoint_and_cross_owner_conflict(self):
         self.cfg['staff'].append('ops')

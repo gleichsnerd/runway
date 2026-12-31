@@ -9,12 +9,12 @@ import build_runtime
 class Release(unittest.TestCase):
     def test_runtime_members_and_version(self):
         for name in ('blocker_recovery.py', 'ready_gate.py', 'initiative_continuity.py',
-                     'continuity_cli.py', 'rc7_overlap.py'):
+                     'continuity_cli.py', 'rc7_overlap.py', 'provider_recovery.py'):
             self.assertIn(name, build_runtime.FILES)
         root = Path(__file__).resolve().parent
-        self.assertIn('version: 1.1.0-rc.7', (root / 'plugin.yaml').read_text())
+        self.assertIn('version: 1.1.0-rc.8', (root / 'plugin.yaml').read_text())
         self.assertEqual(json.loads((root / 'dashboard/manifest.json').read_text())['version'],
-                         '1.1.0-rc.7')
+                         '1.1.0-rc.8')
 
     def test_packaged_continuity(self):
         import test_initiative_continuity as fixtures

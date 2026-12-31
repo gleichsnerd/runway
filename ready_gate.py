@@ -97,14 +97,14 @@ def inventory(api, cfg, root, jobs, candidate=None):
         check(entry['permit'] == _digest(policy['permits'][pin['digest']]))
         active[key] = claim
         owners[owner] += 1
-        check(owners[owner] <= 2)
     for (scope, task), (status, owner) in jobs.items():
         if status in ('ready', 'running', 'review'):
             check(scope == board and task in active)
     proposals = {}
     if candidate:
         check(candidate['board'] == board and candidate['task'] not in ledger)
-        check(owners[candidate['owner']] < 2)
+        # The next scan must be able to validate the entire projected portfolio.
+        check(len(active) < 256)  # resource_plan.Plan inventory bound, not an owner cap
         proposals[candidate['task']] = _claim(policy, candidate)
     plan = Plan(dict(policy=dict(limits=policy['limits']), now=0,
                      steps=[dict(key=k) for k in proposals],
@@ -120,7 +120,7 @@ INVALID = (KeyError, ValueError, TypeError, AttributeError, IndexError, OSError,
 def parallel(api, cfg, root, jobs):
     try:
         owners, _ = inventory(api, cfg, root, jobs)
-        return {key for key, count in owners.items() if count == 2}
+        return {key for key, count in owners.items() if count > 1}
     except INVALID:
         return set()
 

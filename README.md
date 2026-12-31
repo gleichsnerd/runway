@@ -1,5 +1,7 @@
 # Runway
 
+[Runway Doctor](UPGRADE_DOCTOR.md) · `hermes runway doctor` checks the current installation and boards. Preview safe profile repairs with `hermes runway doctor --fix --dry-run`, then apply with `hermes runway doctor --fix`.
+
 **One team, multiple Kanban boards.** Runway helps [Hermes Agent](https://hermes-agent.nousresearch.com/docs) coordinate shared workers across projects.
 
 When two projects need the same reviewer, Runway normally keeps the second review on hold while the first is in progress. Once the reviewer is free, Runway can release the preapproved task, unless another assignment is already waiting. Hermes handles dispatch.
@@ -35,9 +37,11 @@ Look for workers with competing assignments, tasks without owners and queues abo
 
 **Existing installs:** The repository is now `runway`. The plugin ID and configuration directory remain `staff-runway`.
 
-## v1.1.0-rc.7 · Concurrency & Continuity
+## v1.1.0-rc.8 · Operations & Recovery
 
-**Serial admission remains the default.** [Managed Ready](OPERATIONS.md#managed-ready-admission-candidate-disabled-by-default) is an opt-in mode for an exclusively controlled portfolio. It can promote two independent reserves for one specialist under resource limits. Runway uses the existing coordinator lock and standard unblock command. It cannot police competing manual promotions, create isolated sessions or override host capacity. Leave it off when these prerequisites are unproven. Live worker overlap is a separate post-install check.
+Runway Doctor checks the active profile by default. The staffing report now flags [missing corrections and provider failures](HANDOFF.md) even when the roster looks covered. A content refusal calls for reassessment, not an automatic retry. Provider diagnostics depend on recorded evidence. They do not control host fallback or change credentials.
+
+**Serial admission remains the default.** [Managed Ready](OPERATIONS.md#managed-ready-admission-candidate-disabled-by-default) is an opt-in mode for an exclusively controlled portfolio. It admits independent reserves against shared resource limits, with no fixed assignment count per specialist. Runway uses the existing coordinator lock and standard unblock command. It cannot police competing manual promotions, create isolated sessions or override host capacity. Leave it off when these prerequisites are unproven. Live worker overlap is a separate post-install check.
 
 [Blocker recovery](HANDOFF.md) recommends alternatives, redesign or escalation for supplied unresolved outcomes. It does not lift holds or notify anyone. Try `hermes runway-continuity < continuity.example.json` from this checkout with the plugin enabled. The example reports one orphaned initiative even though there are no cards. This command checks supplied synthetic inventory, not live boards. Exit 0 means the snapshot was evaluated (including an explicitly verified empty inventory), not that there are no gaps; invalid or incomplete evidence exits 2. It never authorizes work.
 

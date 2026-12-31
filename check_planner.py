@@ -15,7 +15,7 @@ def check():
     gate = root / 'scripts' / 'staff_runway_brief.py'
     plugin = root / 'plugins' / 'staff-runway'
     for name in ('adviser.py', 'advice_cli.py', 'staff_runway_brief.py', 'plugin.yaml', '__init__.py',
-                 'upgrade_doctor.py', 'runway.py'):
+                 'upgrade_doctor.py', 'provider_recovery.py', 'runway.py'):
         if (plugin / name).read_bytes() != Path(__file__).with_name(name).read_bytes():
             raise RuntimeError('Installed candidate mismatch: ' + name)
     example = json.loads(Path(__file__).with_name('advice.example.json').read_text())

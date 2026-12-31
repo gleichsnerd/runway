@@ -4,7 +4,7 @@ import shutil
 import sys
 
 FILES = """LICENSE plugin.yaml __init__.py runway.py adviser.py advice_cli.py
-intake.py rc5.py upgrade_doctor.py staff_runway_brief.py dashboard/manifest.json
+intake.py rc5.py upgrade_doctor.py provider_recovery.py staff_runway_brief.py dashboard/manifest.json
 dashboard/plugin_api.py dashboard/pinned_ideas.py desktop/plugin.js DESKTOP.md OPERATIONS.md ADVICE.md UPGRADE_DOCTOR.md
 HANDOFF.md handoff.py resource_plan.py ready_gate.py blocker_recovery.py initiative_continuity.py
 continuity_cli.py rc7_overlap.py rc6_alias_adapter.py rc6_dated_journal.py

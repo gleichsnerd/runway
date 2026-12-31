@@ -1,9 +1,21 @@
 {
-  "version": "1.1.0-rc.7",
+  "version": "1.1.0-rc.8",
   "contract": 1,
   "decision": "consider-blocked",
   "agents": "Keep observe-only enrollment. Require independent review.",
-  "planner": "Use runway-advise.\nRC7: require contract 1 and matching plannerDecision.",
+  "planner": "Use runway-advise.\nRC8: require contract 1 and matching plannerDecision.",
   "watch": "Check overdue intake each pass.",
-  "settled": []
+  "settled": [],
+  "activation": {
+    "target": "serial",
+    "installed": "1.1.0-rc.8",
+    "configured": false,
+    "enabled": false,
+    "exclusive": null,
+    "isolated": null,
+    "current": true,
+    "scope": "example",
+    "revision": "demo",
+    "runs": []
+  }
 }

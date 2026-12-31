@@ -30,7 +30,7 @@ def register(ctx):
     ctx.register_cli_command('runway-preview', 'Preview a workflow without applying it', setup_preview, preview)
     ctx.register_cli_command(
         "runway-upgrade-doctor",
-        "Check a selected upgrade snapshot from stdin without changing policy",
+        "Compatibility alias for runway doctor --stdin",
         upgrade_doctor.setup,
         upgrade_doctor.run,
     )
@@ -42,7 +42,7 @@ def register(ctx):
     )
     ctx.register_cli_command(
         "runway",
-        "Check shared staffing or authorize a new reserve",
+        "Check staffing, diagnose Runway or authorize a new reserve",
         runway.args,
         runway.run,
     )

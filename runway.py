@@ -148,7 +148,99 @@ def reserve(cfg, root, board, task):
         save(path, pool)
 
 
-def assess(cfg, root):
+_NEXT = {
+    'link-correction': 'Shared planner: check history and reuse or stage one linked correction for the '
+                       'original producer within authority. If unavailable, record the owner, missing '
+                       'decision and wake condition. Never assign work to the watch or retry rejected bytes.',
+    'resolve-blocker': 'Name the unmet prerequisite, responsible owner and wake condition on the existing card.',
+    'reconcile-owner': 'Coordinator must reconcile the route or perform attended work; do not duplicate it.',
+    'verify-pickup': 'Check dispatch and the exact claim and worker bind. Do not start another attempt.',
+    'verify-return': 'Verify the active correction returns changed evidence before scheduling review.',
+    'verify-correction': 'Verify changed pins and independent review or link a fresh independent recheck.',
+    'verify-verdict': 'Verify the exact independent verdict and disposition; never infer acceptance.',
+}
+
+
+def _route(db, item, project, coordinator, now):
+    key = item['key']
+    for review in (False, True):
+        route = key + '-review' if review else key
+        rows = db.execute('SELECT * FROM tasks WHERE idempotency_key=? LIMIT 2', (route,)).fetchall()
+        if not rows:
+            return 'verify-correction' if review else 'link-correction'
+        row = rows[0]
+        if (len(rows) != 1 or row['project_id'] != project or row['created_by'] != coordinator
+                or not row['assignee'] or row['assignee'] == coordinator
+                or row['id'] == item['task'] or row['status'] == 'archived'):
+            return 'reconcile-owner'
+        if review and row['assignee'] == producer:
+            return 'reconcile-owner'
+        item['linked'] = row['id']
+        item['assigned'] = row['assignee']
+        if row['status'] == 'running':
+            if _doctor()._bound(db, row['id'], row['current_run_id'], now):
+                return 'verify-return'
+            return 'verify-pickup'
+        if row['status'] == 'ready':
+            return 'verify-pickup'
+        if row['status'] != 'done':
+            return 'resolve-blocker'
+        if review:
+            return 'verify-verdict'
+        producer = row['assignee']
+
+
+def _review_flow(cfg, now):
+    """Derive unresolved returns every pass, without trusting free text or comments."""
+    items = []
+    for board, spec in cfg['boards'].items():
+        with closing(connect(spec)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute('BEGIN')
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(task_runs)')}
+            if not {'summary', 'ended_at', 'profile', 'id', 'task_id', 'status'} <= columns:
+                continue  # Legacy boards have no structured result history.
+            rows = db.execute("""SELECT t.id AS card, r.id AS attempt, r.ended_at AS since,
+                       r.summary FROM tasks t JOIN task_runs r ON t.id=r.task_id
+                WHERE t.project_id=? AND t.created_by=? AND t.status='blocked'
+                  AND r.status='blocked' AND r.ended_at IS NOT NULL
+                  AND r.id=(SELECT max(id) FROM task_runs WHERE task_id=t.id)""",
+                              (spec['project'], cfg['coordinator']))
+            for row in rows:
+                if not isinstance(row['summary'], str) or len(row['summary']) > 65536:
+                    continue
+                try:
+                    result = json.loads(row['summary'], object_pairs_hook=_doctor().unique)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(result, dict) or result.get('passed') is not False:
+                    continue
+                since = row['since']
+                identity = [board, spec['project'], row['card'], row['attempt']]
+                key = 'correction-' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+                item = dict(board=board, task=row['card'], run=row['attempt'], since=since,
+                            key=key, owner=cfg['coordinator'], action='link-correction',
+                            overdue=now >= since + 600, authorized=False)
+                item['action'] = _route(db, item, spec['project'], cfg['coordinator'], now)
+                item['next'] = _NEXT[item['action']]
+                items.append(item)
+    return sorted(items, key=lambda item: (item['since'], item['key']))
+
+
+def provider_incidents(cfg, now):
+    if __package__:
+        from . import provider_recovery
+    else:
+        import provider_recovery
+    return provider_recovery.incidents(sys.modules[__name__], cfg, now)
+
+
+def review_actions(cfg, at, incidents):
+    failed = {(i['board'], i['task']) for i in incidents}
+    return [x for x in _review_flow(cfg, at) if (x['board'], x['task']) not in failed]
+
+
+def assess(cfg, root, now=None):
     """Compute coverage across boards without releasing any work."""
     jobs, edges, missing = snapshot(cfg)
     available = []
@@ -188,7 +280,7 @@ def assess(cfg, root):
         bank = sum(p["owner"] == owner for p in available)
         nxt = depth if "managed_ready" in cfg else depth + bank
         if owner in paired and not fork:
-            state = "parallel" if len(runs) == 2 else ("low" if runs else "queued")
+            state = "parallel" if len(runs) > 1 else ("low" if runs else "queued")
         elif len(runs) > 1:
             state = "conflict"
         elif len(ready) > 1 or (runs and ready) or fork:
@@ -211,11 +303,19 @@ def assess(cfg, root):
         "unowned": missing,
         "invalid": invalid,
     }
+    at = int(time.time()) if now is None else now
+    incidents = provider_incidents(cfg, at)
+    if incidents:
+        summary.update(wakeAgent=True, provider_recovery=incidents[:32],
+                       provider_recovery_total=len(incidents))
+    flow = review_actions(cfg, at, incidents)
+    if flow:
+        summary.update(wakeAgent=True, review_flow=flow[:32], review_flow_total=len(flow))
     return summary, available
 
 
 def report(cfg, root, now=None):
-    return assess(cfg, root)[0]
+    return assess(cfg, root, now)[0]
 
 
 def checked_cli(cfg, board):
@@ -460,15 +560,29 @@ def tick(cfg, root, now):
         return data
 
 
+def _doctor():
+    if __package__:
+        from . import upgrade_doctor
+    else:
+        import upgrade_doctor
+    return upgrade_doctor
+
+
 def args(parser):
-    parser.add_argument(
-        "operation", choices=["status", "tick", "reserve"], nargs="?", default="status"
-    )
-    parser.add_argument("board", nargs="?")
-    parser.add_argument("task", nargs="?")
+    commands = parser.add_subparsers(dest='operation')
+    commands.add_parser('status', help='Report staffing (default)')
+    commands.add_parser('tick', help='Run a coordinator cycle')
+    reserve_parser = commands.add_parser('reserve', help='Register an approved reserve')
+    reserve_parser.add_argument('board')
+    reserve_parser.add_argument('task')
+    doctor = commands.add_parser('doctor', help='Diagnose the current installation or apply safe repairs')
+    _doctor().setup(doctor)
+    doctor.set_defaults(runway_doctor=True)
 
 
 def run(ns):
+    if ns.operation == 'doctor':
+        return _doctor().run(ns)
     root = home()
     cfg = load(root)
     if ns.operation == "reserve":
