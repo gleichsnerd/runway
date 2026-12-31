@@ -39,7 +39,7 @@ Look for workers with competing assignments, tasks without owners and queues abo
 
 ## v1.1.0-rc.8 · Operations & Recovery
 
-Runway Doctor checks the active profile by default. The staffing report now flags [missing corrections and provider failures](HANDOFF.md) even when the roster looks covered. A content refusal calls for reassessment, not an automatic retry. Provider diagnostics depend on recorded evidence. They do not control host fallback or change credentials.
+Runway Doctor checks the active profile by default. The staffing report now flags [missing corrections and provider failures](HANDOFF.md) even when the roster looks covered. A content refusal calls for reassessment, not an automatic retry. [Bounded recovery](OPERATIONS.md#bounded-provider-recovery) can check an explicitly approved primary account and admit a separately authorized follow-up once. Exhausted attempts go to the coordinator, not an automatic retry loop.
 
 [Execution mode](OPERATIONS.md#execution-mode) controls whether independent approved work can overlap for one specialist. Only a verified, exclusively managed portfolio can admit work in parallel. Without a resource policy the effective mode is serial. Incomplete or expired managed evidence blocks admission. Hermes controls worker startup; a Ready card is not proof of overlap.
 

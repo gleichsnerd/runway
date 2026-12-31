@@ -674,6 +674,9 @@ def _runtime(api, root, cfg):
         report['observed'] = _observe(api, cfg, root, warn, report, at)
         _policies(root, cfg, report, warn)
         incidents = api.provider_incidents(cfg, at)
+        api._recovery().annotate(api, cfg, root, incidents, at)
+        if any(item['recovery_state'] == 'escalate' for item in incidents):
+            warn('provider-escalation', 'Coordinator decision required. Check provider_escalations in status.')
         if incidents:
             from collections import Counter
             report['provider_actions'] = dict(Counter(item['action'] for item in incidents))

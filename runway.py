@@ -137,7 +137,7 @@ def fingerprint(cfg, board, task):
         }
 
 
-def reserve(cfg, root, board, task, review=None):
+def reserve(cfg, root, board, task, review=None, recover_from=None):
     with locked(root):
         pin = fingerprint(cfg, board, task)
         if review is not None:
@@ -148,6 +148,17 @@ def reserve(cfg, root, board, task, review=None):
         path = root / "reserves.json"
         pool = read(path)
         key = board + ":" + task
+        if recover_from is not None:
+            if (os.environ.get('HERMES_KANBAN_TASK') or os.environ.get('HERMES_KANBAN_BOARD')
+                    or os.environ.get('HERMES_PROFILE') not in (None, '', cfg['coordinator'])
+                    or load(root) != cfg):
+                raise ValueError('Current coordinator approval required')
+            permit = _recovery().authorization(sys.modules[__name__], cfg, root, pin,
+                                                recover_from, int(time.time()))
+            if any(k != key and v.get('recovery', {}).get('key') == permit['key']
+                   for k, v in pool.items()):
+                raise ValueError('Duplicate recovery')
+            pin = dict(pin, recovery=permit)
         if key in pool and pool[key] != pin:
             raise ValueError("Changed reserve")
         pool[key] = pin
@@ -233,12 +244,16 @@ def _review_flow(cfg, now):
     return sorted(items, key=lambda item: (item['since'], item['key']))
 
 
-def provider_incidents(cfg, now):
+def _recovery():
     if __package__:
         from . import provider_recovery
     else:
         import provider_recovery
-    return provider_recovery.incidents(sys.modules[__name__], cfg, now)
+    return provider_recovery
+
+
+def provider_incidents(cfg, now):
+    return _recovery().incidents(sys.modules[__name__], cfg, now)
 
 
 def review_actions(cfg, at, incidents):
@@ -256,7 +271,13 @@ def assess(cfg, root, now=None):
         if jobs.get((board, task), (None,))[0] in ("ready", "running"):
             continue
         try:
-            ready_gate.verify_pin(sys.modules[__name__], cfg, pin)
+            normal = dict(pin)
+            permit = normal.pop('recovery', None)
+            ready_gate.verify_pin(sys.modules[__name__], cfg, normal)
+            if 'recovery' in pin and (not permit or not _recovery().eligible(
+                    sys.modules[__name__], cfg, root, normal, permit,
+                    int(time.time()) if now is None else now)):
+                continue
         except (KeyError, ValueError):
             invalid += 1
             continue
@@ -311,6 +332,11 @@ def assess(cfg, root, now=None):
     }
     at = int(time.time()) if now is None else now
     incidents = provider_incidents(cfg, at)
+    _recovery().annotate(sys.modules[__name__], cfg, root, incidents, at)
+    escalated = [item for item in incidents if item['recovery_state'] == 'escalate']
+    if escalated:
+        summary['provider_escalations'] = [dict(key=i['key'], owner=i['owner'], since=i['since'],
+                                                reason=i['reason']) for i in escalated[:32]]
     if incidents:
         summary.update(wakeAgent=True, provider_recovery=incidents[:32],
                        provider_recovery_total=len(incidents))
@@ -327,8 +353,8 @@ def report(cfg, root, now=None):
     return assess(cfg, root, now)[0]
 
 
-def checked_cli(cfg, board):
-    """Only the coordinator's local Hermes binary can perform board writes."""
+def trusted_cli(cfg):
+    """Resolve only the coordinator's installed CLI, never a path from task data."""
     base = Path.home()
     cli = base / '.local' / 'bin' / 'hermes'
     if cfg.get('cli') != str(cli) or not cli.is_file() or not os.access(cli, os.X_OK):
@@ -337,6 +363,17 @@ def checked_cli(cfg, board):
         info = path.lstat()
         if path.is_symlink() or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
             raise ValueError('Untrusted Hermes executable or directory')
+    if any(os.environ.get(k) for k in ('HERMES_KANBAN_DB', 'HERMES_KANBAN_TASK',
+                                       'HERMES_KANBAN_BOARD', 'HERMES_KANBAN_HOME')):
+        raise ValueError('Worker or pinned board context')
+    if os.environ.get('HERMES_PROFILE') not in (None, '', cfg['coordinator']):
+        raise ValueError('Wrong coordinator')
+    return str(cli)
+
+
+def checked_cli(cfg, board):
+    base = Path.home()
+    cli = trusted_cli(cfg)
     if cfg['boards'].get(board, {}).get('release') is not True:
         raise ValueError('Board is not enabled for release')
     if not re.fullmatch('[a-z0-9][a-z0-9_-]{0,63}', board):
@@ -519,10 +556,17 @@ def admit(cfg, root):
         fresh, valid = assess(cfg, root)
         if pin not in valid:
             continue
+        pin = dict(pin)
+        permit = pin.pop('recovery', None)
+        if permit and (fresh['invalid'] or fresh['unowned']):
+            continue
         if managed:
             if fresh["invalid"] or not ready_gate.reserve(sys.modules[__name__], cfg, root, pin):
                 continue
         elif fresh["staff"][pin["owner"]]["status"] != "idle":
+            continue
+        if permit and not _recovery().eligible(sys.modules[__name__], cfg, root, pin, permit,
+                                               int(time.time()), charge=True):
             continue
         release(cfg, pin)
         key = pin["board"], pin["task"]
@@ -548,6 +592,7 @@ def admit(cfg, root):
 def tick(cfg, root, now):
     """Run one live planning and admission cycle under the coordinator lock."""
     with locked(root):
+        _recovery().advance(sys.modules[__name__], cfg, root, now)
         request_plan(cfg, root, report(cfg, root), now)
         event = root / "completion"
         observed = event.stat().st_mtime_ns if event.exists() else 0
@@ -568,7 +613,10 @@ def tick(cfg, root, now):
             if now - v["since"] >= cfg.get("escalate_seconds", 600)
         ]
         last = root / "last.json"
-        data["transition"] = observed > read(last).get("observed", 0)
+        previous = read(last)
+        known = {item['key'] for item in previous.get('provider_escalations', [])}
+        new = any(item['key'] not in known for item in data.get('provider_escalations', []))
+        data["transition"] = new or observed > previous.get("observed", 0)
         save(last, dict(data, checked=now, observed=observed))
         return data
 
@@ -622,6 +670,8 @@ def args(parser):
     reserve_parser = commands.add_parser('reserve', help='Register an approved reserve')
     reserve_parser.add_argument('board')
     reserve_parser.add_argument('task')
+    reserve_parser.add_argument('--recover-from', nargs=2, metavar=('SOURCE', 'RUN'),
+                                help='Authorize one reconciled, idempotent successor after a primary check')
     reserve_parser.add_argument('--review', nargs=2, metavar=('SHA256', 'AUTHOR'),
                                 help='Register verified read-only work against the approved review template')
     doctor = commands.add_parser('doctor', help='Diagnose the current installation or apply safe repairs')
@@ -641,7 +691,7 @@ def run(ns):
         return
     cfg = load(root)
     if ns.operation == "reserve":
-        reserve(cfg, root, ns.board, ns.task, review=ns.review)
+        reserve(cfg, root, ns.board, ns.task, review=ns.review, recover_from=ns.recover_from)
     result = (
         tick(cfg, root, int(time.time()))
         if ns.operation == "tick"
