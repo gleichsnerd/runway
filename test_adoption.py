@@ -122,3 +122,31 @@ class Adoption(unittest.TestCase):
         self.save()
         self.assertIn('serial-policy', [f['code'] for f in self.invoke(status=1)['findings']
                                         if f['source'] == 'planner'])
+
+    def test_pause_after_preview_invalidates_adoption_without_writes(self):
+        job = self.jobs[0]
+        job['state'] = 'scheduled'
+        self.save()
+        token = self.invoke(status=1)['adoption'][0]['token']
+        for marker in [dict(paused_at='2026-01-01T00:00:00Z'), dict(state=' paused ')]:
+            self.jobs[0] = dict(job, **marker)
+            self.save()
+            before = self.store.read_bytes(), self.config.read_bytes(), sorted(self.state.iterdir())
+            report = self.invoke(status=1)
+            self.assertIn('planner-paused', [f['code'] for f in report['findings']])
+            self.assertNotIn(token, [a['token'] for a in report.get('adoption', [])])
+            for flags in [('--dry-run',), ()]:
+                self.invoke('--fix', '--adopt', token, *flags, status=2)
+                self.assertEqual(before, (self.store.read_bytes(), self.config.read_bytes(),
+                                          sorted(self.state.iterdir())))
+
+    def test_pause_marker_protects_owned_template_too(self):
+        import upgrade_doctor as doctor
+        job = self.jobs[1]
+        job.update(owner_plugin='staff-runway', state='scheduled', paused_at=123,
+                   prompt='[runway:watch]\nPreserve serial admission.\n[/runway:watch]')
+        self.save()
+        result = self.invoke('--fix', '--dry-run', status=1)
+        self.assertNotIn('watch', [c['source'] for c in result['changes']])
+        with self.assertRaises(ValueError):
+            doctor._replacement(job, 'watch', '1.1.0-rc.8')

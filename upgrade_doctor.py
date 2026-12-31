@@ -372,11 +372,18 @@ _NEW = (_TARGET + ' Preserve existing per-run limits and all holds. Preserve ser
         'Keep all other projects unchanged. This text never grants permission.')
 
 
+def _active_job(job):
+    # A pause timestamp is independently authoritative, even before host self-heal.
+    state = job.get('state', 'scheduled')
+    return (job.get('enabled') is True and not job.get('paused_at')
+            and isinstance(state, str) and state.strip() == 'scheduled')
+
+
 def _legacy(job, role):
     # One-time adoption of known clauses only, not ownership of a custom job.
     text = job.get('prompt')
     if (job.get('script') != _SCRIPTS[role] or job.get('owner_plugin') is not None
-            or job.get('enabled') is not True or job.get('state') in ('paused', 'disabled')
+            or not _active_job(job)
             or not isinstance(job.get('id'), str) or not re.fullmatch('[a-zA-Z0-9_-]{1,64}', job['id'])
             or not isinstance(text, str) or len(text.encode()) > LIMIT or '[runway:' in text
             or text.count(_SCOPE) != 1 or text.count(_OLD) != 1
@@ -455,7 +462,7 @@ def _policies(root, cfg, report, warn):
                     if replacement != job['prompt']:
                         report['changes'].append(dict(source=role, code='regenerate-' + role))
                         warn('stale-template', 'Update the generated ' + role + ' block.')
-            if job.get('enabled') is False or job.get('state') in ('paused', 'disabled'):
+            if not _active_job(job):
                 warn(role + '-paused', 'Confirm the intended ' + role + ' schedule.')
             if job.get('last_status') in ('error', 'failed'):
                 warn(role + '-failed', 'Inspect the last ' + role + ' job failure.')
@@ -698,7 +705,7 @@ def _runtime(api, root, cfg):
 
 
 def _replacement(job, role, version):
-    if (job.get('owner_plugin') != 'staff-runway' or version not in PROBES
+    if (not _active_job(job) or job.get('owner_plugin') != 'staff-runway' or version not in PROBES
             or version not in ('1.1.0-rc.7', '1.1.0-rc.8')
             or not isinstance(job.get('id'), str) or not job['id']
             or not isinstance(job.get('prompt'), str)
@@ -736,6 +743,9 @@ def _prompts(root, plan):
             marker = '[runway:' + role + ']'
             job, = [row for row in original if marker in str(row.get('prompt', ''))
                     or row.get('script') == _SCRIPTS[role]]
+            runnable = getattr(jobs, 'is_job_runnable', None)
+            if not callable(runnable) or not runnable(job) or not _active_job(job):
+                raise ValueError
             action, = [op for op in plan['changes'] if op['source'] == role]
             if 'token' in action:
                 offer = _legacy(job, role)
