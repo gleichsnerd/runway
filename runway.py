@@ -311,6 +311,9 @@ def assess(cfg, root, now=None):
     flow = review_actions(cfg, at, incidents)
     if flow:
         summary.update(wakeAgent=True, review_flow=flow[:32], review_flow_total=len(flow))
+    drift = _doctor().policy_drift(root, cfg)
+    if drift:
+        summary.update(wakeAgent=True, policy_drift=drift)
     return summary, available
 
 

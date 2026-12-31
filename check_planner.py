@@ -39,6 +39,9 @@ def check():
             return result
 
         proposed = decide(example, ('propose', 'consider-blocked'))
+        help_text = subprocess.check_output(['hermes', 'runway', 'doctor', '--help'], timeout=30)
+        if b'--adopt' not in help_text:
+            raise RuntimeError('Doctor lacks explicit adoption support')
         audit = json.loads(Path(__file__).with_name('upgrade.example.json').read_text())
         audit.update(contract=brief['planning']['contract'], decision=proposed['plannerDecision'])
         for expected in (0, 1):

@@ -1,6 +1,6 @@
 # Runway
 
-[Runway Doctor](UPGRADE_DOCTOR.md) · `hermes runway doctor` checks the current installation and boards. Preview safe profile repairs with `hermes runway doctor --fix --dry-run`, then apply with `hermes runway doctor --fix`.
+[Runway Doctor](UPGRADE_DOCTOR.md) · `hermes runway doctor` checks the current installation and boards. Preview safe profile repairs with `hermes runway doctor --fix --dry-run`, then apply with `hermes runway doctor --fix`. The staffing report checks for scheduler policy drift after upgrades. [Review legacy jobs](UPGRADE_DOCTOR.md#migrating-legacy-jobs-after-an-upgrade) before adopting any changes.
 
 **One team, multiple Kanban boards.** Runway helps [Hermes Agent](https://hermes-agent.nousresearch.com/docs) coordinate shared workers across projects.
 

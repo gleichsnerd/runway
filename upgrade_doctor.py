@@ -1,5 +1,6 @@
 """Runway diagnostics. No activation, dispatch or execution of input text."""
 import argparse
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -32,12 +33,21 @@ _SERIAL = re.compile(
     r'never (?:add|allow) concurrent assignments)\b')
 
 
+_SCOPE = 'Staff Runway only · Independent cards and execution capacity (AGENTS.md).'
+_EXCEPTION = ('Do not add concurrent assignments except as separately authorized '
+              'and verified under the Staff Runway rules below')
+_TARGET = 'No fixed assignment count per specialist in this prompt.'
+
+
 def _policy(data, flag, requested):
     limits, caps = set(), set()
     uncapped = False
     for source in DOCS:
         for line, raw in enumerate(data[source].lower().splitlines(), 1):
             for clause in re.split(r'[.;\n]+', raw):
+                if (source == 'planner' and clause.strip() == _EXCEPTION.lower()
+                        and _SCOPE in data[source] and _TARGET in data[source]):
+                    continue
                 if re.search(r'\b(?:historical|formerly|superseded|example)\b', clause):
                     continue
                 if re.search(r'\b(?:do not|never|must not|cannot) (?:allow |enable |add |run )?'
@@ -353,6 +363,64 @@ def _bundle(path, apply):
         os.close(directory)
 
 
+_SCRIPTS = {'planner': 'parallel_capacity.py', 'watch': 'portfolio_watch.py'}
+_OLD = ('Keep the live one-active ceiling, existing per-run limits and all holds. '
+        'RC7 two-way concurrency is a target only, never a grant.')
+_NEW = (_TARGET + ' Preserve existing per-run limits and all holds. Preserve serial execution '
+        'unless separately authorized and verified with independent review, isolated sessions, '
+        'disjoint scratch spaces, atomic conflict checks, capacity and interruption recovery. '
+        'Keep all other projects unchanged. This text never grants permission.')
+
+
+def _legacy(job, role):
+    # One-time adoption of known clauses only, not ownership of a custom job.
+    text = job.get('prompt')
+    if (job.get('script') != _SCRIPTS[role] or job.get('owner_plugin') is not None
+            or job.get('enabled') is not True or job.get('state') in ('paused', 'disabled')
+            or not isinstance(job.get('id'), str) or not re.fullmatch('[a-zA-Z0-9_-]{1,64}', job['id'])
+            or not isinstance(text, str) or len(text.encode()) > LIMIT or '[runway:' in text
+            or text.count(_SCOPE) != 1 or text.count(_OLD) != 1
+            or not any(line.startswith(_SCOPE) and _OLD in line for line in text.splitlines())):
+        return None
+    rules = [(_OLD, _NEW),
+             ('One active assignment per specialist; never interrupt running work.',
+              'Never interrupt running work. Retain the existing single-assignment policy for other '
+              'projects. For Staff Runway use the verified admission rules below.')]
+    if role == 'planner':
+        rules.extend([
+            ('As shared planner you alone handle serial admission of cleared non-reserve staged reviews '
+             'in routine automation.', 'As shared planner you alone handle admission of cleared '
+             'non-reserve staged reviews under the applicable project rules.'),
+            ('Resolve conflicts first: never terminate live work or add concurrent assignments.',
+             'Resolve conflicts first: never terminate live work. ' + _EXCEPTION + '.'),
+            ('Declared write conflicts or simultaneous claims stop further admissions for that owner; '
+             'preserve existing workers.', 'Preserve existing workers. Stop admissions on declared '
+             'write conflicts or simultaneous claims except for verified compatible independent '
+             'Staff Runway claims under the rules below.'),
+            ("For approved work, prefer same-board --parent serialization behind that person's current work.",
+             'Keep existing sequencing for other projects. Staff Runway uses only real prerequisites.')])
+    else:
+        rules.append(('Shared planner owns subsequent non-reserve capacity checks and serial admission.',
+                      'Shared planner owns subsequent non-reserve capacity checks and admission '
+                      'under the applicable project rules.'))
+    changed = text
+    lines = []
+    edits = []
+    for old, new in rules:
+        if old not in text:
+            continue
+        start = text.index(old)
+        if (text.count(old) != 1 or (start and not text[:start].endswith(('\n', '. ')))
+                or (text[start+len(old):] and text[start+len(old)] not in ' \n')):
+            return None
+        lines.append(text.count('\n', 0, start) + 1)
+        edits.append(dict(line=lines[-1], before=old, after=new))
+        changed = changed.replace(old, new)
+    payload = json.dumps([role, job['id'], job['script'], text, changed], ensure_ascii=True)
+    token = role + ':' + job['id'] + ':' + hashlib.sha256(payload.encode()).hexdigest()
+    return dict(token=token, source=role, lines=sorted(set(lines)), edits=edits), changed
+
+
 def _policies(root, cfg, report, warn):
     # Scope discovery to the current profile and registered workspaces. Never
     # execute scripts, return prompts, or infer writing authority from names.
@@ -374,6 +442,10 @@ def _policies(root, cfg, report, warn):
                 continue
             job = matches[0]
             docs[role] = job['prompt']
+            offer = _legacy(job, role)
+            if offer:
+                report.setdefault('adoption', []).append(offer[0])
+                warn('legacy-' + role, 'Review scoped legacy clauses before explicit adoption.')
             if job.get('owner_plugin') == 'staff-runway' and '[runway:' in job['prompt']:
                 try:
                     replacement = _replacement(job, role, report['version'])
@@ -408,6 +480,21 @@ def _policies(root, cfg, report, warn):
         _compare(docs, report)
     if not workspaces:
         _compare(docs, report)
+
+
+def policy_drift(root, cfg):
+    # Presence of a scheduler is optional. Read only; never call the repair path.
+    if not (root.parent / 'cron' / 'jobs.json').exists():
+        return []
+    report = dict(findings=[], changes=[], version='1.1.0-rc.8',
+                  activation={'configured': bool(cfg.get('managed_ready'))})
+    notices = set()
+    def warn(code, _):
+        if code.startswith('legacy-') or code in ('jobs-unavailable', 'stale-template'):
+            notices.add(code)
+    _policies(root, cfg, report, warn)
+    notices.update(f['code'] for f in report['findings'] if f['code'] in ('serial-policy', 'fixed-owner-cap'))
+    return sorted(notices)
 
 
 def _compare(docs, report):
@@ -647,8 +734,16 @@ def _prompts(root, plan):
         prior = {}
         for role in roles:
             marker = '[runway:' + role + ']'
-            job, = [row for row in original if marker in str(row.get('prompt', ''))]
-            changed = _replacement(job, role, plan['version'])
+            job, = [row for row in original if marker in str(row.get('prompt', ''))
+                    or row.get('script') == _SCRIPTS[role]]
+            action, = [op for op in plan['changes'] if op['source'] == role]
+            if 'token' in action:
+                offer = _legacy(job, role)
+                if not offer or offer[0]['token'] != action['token']:
+                    raise ValueError
+                changed = offer[1]
+            else:
+                changed = _replacement(job, role, plan['version'])
             if job['id'] in prior or changed == job['prompt']:
                 raise ValueError
             prior[job['id']] = job['prompt']
@@ -673,7 +768,17 @@ def _prompts(root, plan):
             raise
 
 
-def _current(apply, preview):
+def _select(report, tokens):
+    if not tokens:
+        return
+    offers = {a['token']: a for a in report.get('adoption', [])}
+    if (len(set(tokens)) != len(tokens) or not set(tokens) <= offers.keys()
+            or report.get('version') != '1.1.0-rc.8'):
+        raise ValueError
+    report['changes'] = [dict(offers[token], code='adopt-scoped-clauses') for token in tokens]
+
+
+def _current(apply, preview, tokens=()):
     if __package__:
         from . import runway as api
     else:
@@ -692,6 +797,7 @@ def _current(apply, preview):
         return dict(mode='live', findings=[dict(code='config-unavailable', source='runtime',
                     line=0, suggestion='Check coordinator configuration and permissions.')]), 2
     report, status = _runtime(api, root, cfg)
+    _select(report, tokens)
     report['repair'] = 'preview' if preview else 'unchanged' if apply else 'diagnose'
     if not apply or status == 2 or not report['changes']:
         return report, status
@@ -699,9 +805,10 @@ def _current(apply, preview):
         if _config(path) != original:
             raise ValueError
         planned, code = _runtime(api, root, cfg)
+        _select(planned, tokens)
         if code == 2 or planned['changes'] != report['changes']:
             raise ValueError
-        desired = dict(_DEFAULTS, **cfg)
+        desired = cfg if tokens else dict(_DEFAULTS, **cfg)
         updated = (json.dumps(desired, ensure_ascii=False, indent=2, allow_nan=False) + '\n').encode()
         if _decode(updated) != desired:
             raise ValueError
@@ -720,7 +827,12 @@ def _current(apply, preview):
                 updated = original
             try:
                 checked, code = _runtime(api, root, desired)
-                if _config(path) != updated or code == 2 or checked['changes']:
+                if tokens:
+                    remaining = {a['source'] for a in checked.get('adoption', [])}
+                    pending = any(op['source'] in remaining for op in planned['changes'])
+                else:
+                    pending = bool(checked['changes'])
+                if _config(path) != updated or code == 2 or pending:
                     raise ValueError
             except Exception:
                 if backup and _config(path) == updated:
@@ -745,12 +857,18 @@ def render(report):
     for finding in report['findings']:
         location = finding['source'] + (':' + str(finding['line']) if finding['line'] else '')
         lines.append(f"! {location}: {finding['suggestion']}")
+    for offer in report.get('adoption', []):
+        lines.append('Legacy {source} lines {lines}: review with hermes runway doctor '
+                     '--fix --dry-run --adopt {token}'.format(**offer))
+        for edit in offer['edits']:
+            lines.append('  line {line}: - {before}\n            + {after}'.format(**edit))
     changes = report.get('changes', [])
     if changes:
         lines.append('Applied:' if report['repair'] == 'applied' else 'Proposed:')
         lines.extend('  {source}: {code}'.format(**change) for change in changes)
         if report['repair'] == 'preview':
-            lines.append('Apply with hermes runway doctor --fix')
+            opts = ''.join(' --adopt ' + c['token'] for c in changes if 'token' in c)
+            lines.append('Apply with hermes runway doctor --fix' + opts)
         elif report['repair'] == 'diagnose':
             lines.append('Preview with hermes runway doctor --fix --dry-run')
     for name in ('backup', 'prompt_backup'):
@@ -763,12 +881,16 @@ def render(report):
 
 def main(args=None):
     try:
+        tokens = getattr(args, 'adopt', None) or []
+        if tokens and (not getattr(args, 'runway_doctor', False) or not args.fix
+                       or args.file or args.stdin or args.live):
+            raise ValueError
         if args and ((args.dry_run and not args.fix) or (args.stdin and (args.file or args.fix))
                      or (args.live and (args.file or args.stdin or args.fix))):
             raise ValueError
         if args and (args.live or (getattr(args, 'runway_doctor', False)
                                    and not (args.file or args.stdin))):
-            report, status = _current(args.fix and not args.dry_run, args.dry_run)
+            report, status = _current(args.fix and not args.dry_run, args.dry_run, tokens)
         elif args and args.fix:
             report, status = _bundle(args.file or 'runway-upgrade.json', not args.dry_run)
         else:
@@ -794,6 +916,8 @@ def setup(parser):
     parser.add_argument('--stdin', action='store_true', help='Check an upgrade snapshot on stdin')
     parser.add_argument('--live', action='store_true', help='Check bound attempts on configured boards read-only')
     parser.add_argument('--file', help='Explicit offline snapshot instead of the current installation')
+    parser.add_argument('--adopt', action='append', metavar='TOKEN',
+                        help='With --fix, migrate only selected legacy clauses from a current preview')
     parser.add_argument('--fix', action='store_true', help='Back up, apply safe repairs and recheck')
     parser.add_argument('--dry-run', action='store_true', help='Preview --fix without writing')
 

@@ -16,6 +16,18 @@ Safe configuration repairs materialize only the existing implicit escalation and
 
 Before applying, stop other editors. Configuration backups store original bytes; prompt backups contain only affected IDs and their original prompts. A verification failure restores unchanged replacements. These stores do not share an atomic transaction: after interruption or a conflicting edit, inspect current state before restoring from backups. Restore scheduler prompts through the host's job editor, never by replacing its whole store.
 
+## Migrating legacy jobs after an upgrade
+
+The first ordinary staffing report after upgrade and every subsequent report check for policy drift without writing scheduler state. `policy_drift` contains codes only. A conflict wakes the existing planner, not another scheduler. Run `hermes runway doctor` for the full live assessment. A scoped exception is not a blanket ban; separate conflicting clauses are still reported. The check recognizes known language, not arbitrary policy semantics.
+
+For unowned shared jobs using the standard scripts and the recognized Staff Runway section, Doctor offers **one-time clause adoption**. It never claims ownership of the whole job. Examine the role, job ID, line numbers and exact before/after wording. Only the authorized operator should approve edits:
+
+1. Run `hermes runway doctor --fix --dry-run` to list offers. Unmarked jobs are never adopted by plain `--fix`.
+2. Preview just the selected changes with `hermes runway doctor --fix --dry-run --adopt TOKEN`. Repeat `--adopt TOKEN` for the second role if appropriate.
+3. Rerun the same command without `--dry-run` to apply. An adoption call skips unrelated repairs. It rechecks the current prompt under the scheduler lock, saves a private backup and verifies the replacement. A changed prompt, changed identity, ambiguous match, paused or foreign job requires fresh inspection. Run Doctor again to see remaining findings.
+
+The token identifies the exact migration; it does not confer authority. This is a narrow exception to the owned-block rule above. Nonmatching instructions require manual review. No job is created, enabled or rescheduled. Resource limits and live admission mode do not change.
+
 ## Optional offline troubleshooting
 
 `hermes runway doctor --stdin` and `hermes runway doctor --file PATH` audit an explicit snapshot instead. `hermes runway-upgrade-doctor` preserves the old stdin behavior. To rehearse repairs, copy `upgrade.repair.example.json` to an owner-only (0600) file in a private directory. Pass `--file PATH --fix --dry-run` and then `--file PATH --fix`. Offline repair targets only the named file. Never use a live settings file or scheduler store as a snapshot.
