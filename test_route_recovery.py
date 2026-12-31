@@ -270,3 +270,48 @@ class Resume(unittest.TestCase):
         self.assertEqual(self.cycle(170, True), 0)
         self.two.executescript("UPDATE task_runs SET status='done',ended_at=175;")
         self.assertEqual(self.cycle(180, True), 1)
+
+    def managed_crossing(self, end, stop=False):
+        pin = api.fingerprint(self.cfg, 'one', self.task)
+        claim = dict(task=self.task, owner='dev', context='review', resources={'artifact':'read'},
+                     cost={'cpu':1}, kind='review', author='producer', artifact='a' * 64)
+        self.cfg['managed_ready'] = dict(board='one', epoch='e1', until=900, exclusive=True,
+            limits={'slots':3,'cpu':3}, permits={pin['digest']:claim})
+        api.save(self.root / 'config.json', self.cfg)
+        self.arm()
+        with patch.object(recovery, '_probe', return_value=165):
+            recovery.advance(api, self.cfg, self.root, 240)
+        clock = [254]
+        save = api.save
+        def persist(path, data):
+            save(path, data)
+            if path.name == api.ready_gate.JOURNAL and self.task in data:
+                clock[0] = end
+        def send(cfg, target):
+            if stop:
+                raise TimeoutError
+            with self.one:
+                self.one.execute("UPDATE tasks SET status='ready' WHERE id=?", (target['task'],))
+        with patch.object(api.time, 'time', side_effect=lambda: clock[0]), patch.object(
+                api, 'save', side_effect=persist), patch.object(api, 'release', side_effect=send) as cli:
+            with api.locked(self.root):
+                api.admit(self.cfg, self.root)
+            return cli.call_count
+
+    def test_expiry_after_claim_does_not_strand_next_admission(self):
+        self.assertEqual(self.managed_crossing(255), 0)
+        self.assertFalse(any('intent' in x for x in api.read(self.root / recovery.JOURNAL).values()))
+        self.assertNotIn(self.task, api.read(self.root / api.ready_gate.JOURNAL))
+        self.assertEqual(self.cycle(365, True), 1)
+        self.assertEqual(self.cycle(366, True), 0)
+
+    def test_managed_fresh_and_uncertain_claims_are_not_discarded(self):
+        self.assertEqual(self.managed_crossing(254), 1)
+        self.assertIn(self.task, api.read(self.root / api.ready_gate.JOURNAL))
+        self.assertEqual(self.cycle(256, True), 0)
+
+    def test_managed_cli_uncertainty_keeps_claim(self):
+        with self.assertRaises(TimeoutError):
+            self.managed_crossing(254, stop=True)
+        self.assertIn(self.task, api.read(self.root / api.ready_gate.JOURNAL))
+        self.assertEqual(self.cycle(256, True), 0)

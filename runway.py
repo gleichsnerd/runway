@@ -571,13 +571,18 @@ def admit(cfg, root):
         permit = pin.pop('recovery', None)
         if permit and (fresh['invalid'] or fresh['unowned']):
             continue
+        def confirm_recovery():
+            return _recovery().eligible(sys.modules[__name__], cfg, root, pin, permit,
+                                        int(time.time()), charge=True)
+
         if managed:
-            if fresh["invalid"] or not ready_gate.reserve(sys.modules[__name__], cfg, root, pin):
+            if fresh["invalid"] or not ready_gate.reserve(
+                    sys.modules[__name__], cfg, root, pin,
+                    before_release=confirm_recovery if permit else None):
                 continue
         elif fresh["staff"][pin["owner"]]["status"] != "idle":
             continue
-        if permit and not _recovery().eligible(sys.modules[__name__], cfg, root, pin, permit,
-                                               int(time.time()), charge=True):
+        elif permit and not confirm_recovery():
             continue
         release(cfg, pin)
         key = pin["board"], pin["task"]

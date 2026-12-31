@@ -213,7 +213,7 @@ def parallel(api, cfg, root, jobs):
         return set()
 
 
-def reserve(api, cfg, root, pin):
+def reserve(api, cfg, root, pin, *, before_release=None):
     """Called under the existing lock. Persist intent before crossing the CLI boundary."""
     try:
         policy = cfg['managed_ready']
@@ -228,5 +228,24 @@ def reserve(api, cfg, root, pin):
         check(api.time.time() < policy['until'])
     except INVALID:
         return False
-    api.save(root / JOURNAL, ledger)
+    path = root / JOURNAL
+    existed = path.exists()
+    api.save(path, ledger)
+    if before_release is not None:
+        # Still under the coordinator lock. No unblock has been attempted here.
+        committed = False
+        try:
+            committed = before_release() is True
+        finally:
+            if not committed:
+                if api.read(path) != ledger:
+                    raise RuntimeError('Claim journal changed; reconcile before admission')
+                del ledger[pin['task']]
+                if existed or ledger:
+                    api.save(path, ledger)
+                else:
+                    path.unlink()
+                if api.read(path) != ledger:
+                    raise RuntimeError('Could not verify claim withdrawal')
+        return committed
     return True
