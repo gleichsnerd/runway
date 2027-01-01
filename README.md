@@ -37,6 +37,12 @@ Look for workers with competing assignments, tasks without owners and queues abo
 
 **Existing installs:** The repository is now `runway`. The plugin ID and configuration directory remain `staff-runway`.
 
+## v1.1.0-rc.9 · Managed Reviews
+
+The new [managed reviews policy](OPERATIONS.md#managed-reviews-only-offline-candidate) accounts for read-only reservations across boards. It does not take control of outside schedulers. Known external work consumes capacity. Unknown occupancy or a writer blocks new managed reviews. A reservation on an observe-only board cannot promote a card.
+
+This candidate has offline coverage only. Installing it does not enable parallel workers. Without a verified resource policy, the parallel preference still resolves to serial admission. Use `hermes runway mode` to check effective behavior.
+
 ## v1.1.0-rc.8 · Operations & Recovery
 
 Runway Doctor checks the active profile by default. The staffing report now flags [missing corrections and provider failures](HANDOFF.md) even when the roster looks covered. A content refusal calls for reassessment, not an automatic retry. [Bounded recovery](OPERATIONS.md#bounded-provider-recovery) can check an explicitly approved primary account and admit a separately authorized follow-up once. Exhausted attempts go to the coordinator, not an automatic retry loop.

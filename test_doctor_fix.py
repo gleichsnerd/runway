@@ -17,7 +17,7 @@ class Repairs(unittest.TestCase):
         self.root = Path(temp.name)
         self.path = self.root / 'runway-upgrade.json'
         self.data = json.loads((HERE / 'upgrade.example.json').read_bytes())
-        self.data['planner'] = 'CANARY custom instructions.\n' + self.data['planner'].replace('RC8:', 'RC5:')
+        self.data['planner'] = 'CANARY custom instructions.\n' + self.data['planner'].replace('RC9:', 'RC5:')
         self.save()
 
     def save(self):
@@ -46,7 +46,7 @@ class Repairs(unittest.TestCase):
         self.assertEqual(result['changes'], plan['changes'])
         self.assertEqual(result['findings'], [])
         self.assertEqual(json.loads(self.path.read_bytes())['planner'],
-                         self.data['planner'].replace('RC5:', 'RC8:'))
+                         self.data['planner'].replace('RC5:', 'RC9:'))
         backup = self.root / result['backup']
         self.assertEqual(backup.read_bytes(), old)
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)

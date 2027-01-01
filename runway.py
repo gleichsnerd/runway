@@ -82,9 +82,67 @@ def snapshot(cfg):
     return jobs, edges, missing
 
 
-def fingerprint(cfg, board, task):
+def _review_root(root, cfg, board):
+    policy = cfg.get('managed_ready', {})
+    if (not root or root.resolve() != root.absolute() or root.stat().st_uid != os.geteuid()
+            or root.stat().st_mode & 0o022 or board not in cfg['boards']
+            or board not in policy.get('boards', []) or policy.get('snapshot_reviews') is not True):
+        raise ValueError('No private review scope')
+    scope = ready_gate._digest([board, cfg['boards'][board], policy['epoch']])
+    folder = root / ('reviews-' + scope)
+    if folder.is_symlink():
+        raise ValueError('Noncanonical review folder')
+    return folder
+
+
+def prepare_review(root, board, artifact, digest):
+    """Make a private copy of a named artifact. Never execute or extract it."""
+    if (not re.fullmatch('[a-f0-9]{64}', digest) or artifact.resolve() != artifact.absolute()
+            or not artifact.is_file() or artifact.stat().st_size > 64 * 1024 * 1024):
+        raise ValueError('Expected canonical artifact and SHA256')
+    with locked(root):
+        cfg = load(root)
+        folder = _review_root(root, cfg, board)
+        if (os.environ.get('HERMES_PROFILE') not in (None, '', cfg['coordinator'])
+                or any(os.environ.get(k) for k in ('HERMES_KANBAN_TASK', 'HERMES_KANBAN_DB',
+                                                   'HERMES_KANBAN_BOARD', 'HERMES_KANBAN_HOME'))):
+            raise ValueError('Requires portfolio coordinator')
+        with artifact.open('rb') as stream:
+            data = stream.read(64 * 1024 * 1024 + 1)
+        if len(data) > 64 * 1024 * 1024 or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('Artifact changed')
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if folder.stat().st_uid != os.geteuid() or folder.stat().st_mode & 0o077:
+            raise ValueError('Nonprivate review folder')
+        work = Path(tempfile.mkdtemp(dir=folder, prefix='review-'))
+        (work / 'scratch').mkdir(mode=0o700)
+        with (work / 'input').open('xb') as stream:
+            stream.write(data)
+            os.fchmod(stream.fileno(), 0o400)
+        return dict(workspace=str(work), artifact=digest, authorized=False)
+
+
+def verify_snapshot(root, cfg, board, work, digest):
+    folder = _review_root(root, cfg, board)
+    work = Path(work)
+    if work.parent != folder or not re.fullmatch('review-[a-z0-9_]{8}', work.name):
+        raise ValueError('Unknown workspace')
+    for path in (folder, work, work / 'scratch'):
+        if (path.is_symlink() or not path.is_dir() or path.stat().st_uid != os.geteuid()
+                or path.stat().st_mode & 0o077):
+            raise ValueError('Unsafe workspace')
+    artifact = work / 'input'
+    if (artifact.is_symlink() or not artifact.is_file() or artifact.stat().st_nlink != 1
+            or artifact.stat().st_mode & 0o277 or artifact.stat().st_size > 64 * 1024 * 1024):
+        raise ValueError('Invalid snapshot')
+    with artifact.open('rb') as stream:
+        if hashlib.sha256(stream.read(64 * 1024 * 1024 + 1)).hexdigest() != digest:
+            raise ValueError('Snapshot changed')
+
+
+def fingerprint(cfg, board, task, *, coordinator_only=False, root=None, artifact=None):
     spec = cfg["boards"][board]
-    if spec.get("release") is not True or not re.fullmatch("t_[a-f0-9]{8,64}", task):
+    if spec.get("release") is not (not coordinator_only) or not re.fullmatch("t_[a-f0-9]{8,64}", task):
         raise ValueError("Not eligible")
     with closing(connect(spec)) as db:
         db.execute("BEGIN")
@@ -117,15 +175,26 @@ def fingerprint(cfg, board, task):
             not spec["project"]
             or row["project_id"] != spec["project"]
             or row["workspace_kind"] != "dir"
-            or row["workspace_path"] != spec["workspace"]
+            or (artifact is None and row["workspace_path"] != spec["workspace"])
             or not Path(spec["workspace"]).is_dir()
             or not 0 < (row["max_runtime_seconds"] or 0) <= 7200
         ):
             raise ValueError("Project, workspace or runtime mismatch")
-        if [e[1] for e in events] != ["created", "blocked"] or any(
-            child == task for _, child in links
-        ):
+        snapshot = None
+        if artifact is not None:
+            verify_snapshot(root, cfg, board, row['workspace_path'], artifact)
+            # Use the same normalized path that verification checked for capacity
+            # identity. The original task spelling remains in the row digest.
+            snapshot = str(Path(row['workspace_path']))
+        if [e[1] for e in events] != ["created", "blocked"]:
             raise ValueError("Not an untouched staged root")
+        for parent, child in links:
+            if child != task:
+                continue
+            if not coordinator_only or not db.execute(
+                    "SELECT 1 FROM tasks WHERE id=? AND project_id=? AND status='done'",
+                    (parent, spec['project'])).fetchone():
+                raise ValueError('Unresolved or out-of-scope prerequisite')
         digest = hashlib.sha256(
             json.dumps([dict(row), events, links], sort_keys=True).encode()
         ).hexdigest()
@@ -134,12 +203,45 @@ def fingerprint(cfg, board, task):
             "task": task,
             "owner": row["assignee"],
             "digest": digest,
+            **({'snapshot': snapshot} if snapshot is not None else {}),
+            **({"coordinator_only": True} if coordinator_only else {}),
         }
 
 
-def reserve(cfg, root, board, task, review=None, recover_from=None):
+def hold_review(root, board, task, artifact, author):
+    """Account for a separate coordinator decision. Never release or enroll this task."""
     with locked(root):
-        pin = fingerprint(cfg, board, task)
+        cfg = load(root)
+        if (board not in cfg['boards'] or 'boards' not in cfg.get('managed_ready', {})
+                or os.environ.get('HERMES_PROFILE') not in (None, '', cfg['coordinator'])
+                or any(os.environ.get(k) for k in ('HERMES_KANBAN_DB', 'HERMES_KANBAN_TASK',
+                                                   'HERMES_KANBAN_BOARD', 'HERMES_KANBAN_HOME'))):
+            raise ValueError('Requires portfolio coordinator')
+        snapshot = artifact if cfg['managed_ready'].get('snapshot_reviews') else None
+        pin = fingerprint(cfg, board, task, coordinator_only=True, root=root, artifact=snapshot)
+        pin = ready_gate.review_pin(sys.modules[__name__], cfg, pin, (artifact, author))
+        if cfg != load(root) or not ready_gate.reserve(sys.modules[__name__], cfg, root, pin):
+            raise ValueError('Capacity, scope or inventory not verified')
+        return dict(task=task, board=board, capacity_recorded=True, authorized=False,
+                    released=False, next='verify-separate-coordinator-action')
+
+
+def reserve(cfg, root, board, task, review=None, recover_from=None, *,
+            implementation=None, writes=(), reads=()):
+    with locked(root):
+        snapshot = review[0] if review and cfg.get('managed_ready', {}).get('snapshot_reviews') else None
+        if implementation is not None:
+            if (review is not None or recover_from is not None or load(root) != cfg
+                    or os.environ.get('HERMES_PROFILE') not in (None, '', cfg['coordinator'])
+                    or any(os.environ.get(k) for k in ('HERMES_KANBAN_TASK', 'HERMES_KANBAN_BOARD',
+                                                       'HERMES_KANBAN_DB', 'HERMES_KANBAN_HOME'))):
+                raise ValueError('Only a current coordinator may register an implementation')
+            snapshot = implementation
+        elif writes or reads:
+            raise ValueError('Resources require an implementation approval')
+        pin = fingerprint(cfg, board, task, root=root, artifact=snapshot)
+        if implementation is not None:
+            pin = ready_gate.implementation_pin(sys.modules[__name__], cfg, pin, implementation, writes, reads)
         if review is not None:
             if (os.environ.get('HERMES_KANBAN_TASK') or os.environ.get('HERMES_KANBAN_BOARD')
                     or os.environ.get('HERMES_PROFILE') not in (None, '', cfg['coordinator'])):
@@ -276,9 +378,11 @@ def assess(cfg, root, now=None):
         if jobs.get((board, task), (None,))[0] in ("ready", "running"):
             continue
         try:
+            if 'coordinator_only' in pin or cfg['boards'][board].get('release') is not True:
+                raise ValueError('Coordinator claims are never reserves')
             normal = dict(pin)
             permit = normal.pop('recovery', None)
-            ready_gate.verify_pin(sys.modules[__name__], cfg, normal)
+            ready_gate.verify_pin(sys.modules[__name__], cfg, normal, root=root)
             if 'recovery' in pin and (not permit or not _recovery().eligible(
                     sys.modules[__name__], cfg, root, normal, permit,
                     int(time.time()) if now is None else now)):
@@ -686,12 +790,21 @@ def args(parser):
     commands.add_parser('status', help='Report staffing (default)')
     mode = commands.add_parser('mode', help='Show or set execution preference; never dispatch')
     mode.add_argument('value', nargs='?', choices=['parallel', 'serial'])
+    prep = commands.add_parser('prepare-review', help='Create an isolated review input copy and scratch')
+    for field in ('board', 'artifact', 'digest'):
+        prep.add_argument(field)
+    hold = commands.add_parser('hold-review', help='Record coordinator review capacity without releasing')
+    for field in ('board', 'task', 'artifact', 'author'):
+        hold.add_argument(field)
     commands.add_parser('tick', help='Run a coordinator cycle')
     reserve_parser = commands.add_parser('reserve', help='Register an approved reserve')
     reserve_parser.add_argument('board')
     reserve_parser.add_argument('task')
     reserve_parser.add_argument('--recover-from', nargs=2, metavar=('SOURCE', 'RUN'),
                                 help='Authorize one reconciled, idempotent successor after a primary check')
+    reserve_parser.add_argument('--implementation', metavar='SHA256', help='Approved private base snapshot')
+    reserve_parser.add_argument('--write', action='append', default=[], help='Exclusive global resource ID')
+    reserve_parser.add_argument('--read', action='append', default=[], help='Shared global resource ID')
     reserve_parser.add_argument('--review', nargs=2, metavar=('SHA256', 'AUTHOR'),
                                 help='Register verified read-only work against the approved review template')
     doctor = commands.add_parser('doctor', help='Diagnose the current installation or apply safe repairs')
@@ -703,6 +816,12 @@ def run(ns):
     if ns.operation == 'doctor':
         return _doctor().run(ns)
     root = home()
+    if ns.operation == 'prepare-review':
+        print(json.dumps(prepare_review(root, ns.board, Path(ns.artifact), ns.digest), sort_keys=True))
+        return
+    if ns.operation == 'hold-review':
+        print(json.dumps(hold_review(root, ns.board, ns.task, ns.artifact, ns.author), sort_keys=True))
+        return
     if ns.operation == 'mode':
         if ns.value is not None:
             set_mode(root, ns.value)
@@ -711,7 +830,8 @@ def run(ns):
         return
     cfg = load(root)
     if ns.operation == "reserve":
-        reserve(cfg, root, ns.board, ns.task, review=ns.review, recover_from=ns.recover_from)
+        reserve(cfg, root, ns.board, ns.task, review=ns.review, recover_from=ns.recover_from,
+                implementation=ns.implementation, writes=ns.write, reads=ns.read)
     result = (
         tick(cfg, root, int(time.time()))
         if ns.operation == "tick"

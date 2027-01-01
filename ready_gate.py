@@ -22,6 +22,22 @@ def mode(cfg):
     return value
 
 
+class OverCapacity(ValueError):
+    """Observed charges already exceed a declared resource limit."""
+
+
+def managed_reviews(policy):
+    """Explicitly scoped admission, never a fallback for missing exclusive control."""
+    return (policy.get('authority') == 'managed-reviews' and 'exclusive' not in policy
+            and 'board' not in policy and type(policy.get('boards')) is list
+            and bool(policy['boards']) and policy.get('snapshot_reviews') is True
+            and policy.get('permits') == {})
+
+
+def _authority(policy):
+    return managed_reviews(policy) or ('authority' not in policy and policy.get('exclusive') is True)
+
+
 def execution(api, cfg, root, jobs):
     """Configured preference vs effective admission. Never a dispatch grant."""
     selected = mode(cfg)
@@ -41,10 +57,20 @@ def execution(api, cfg, root, jobs):
         check(type(policy) is dict and type(policy.get('until')) is int)
         if policy['until'] <= api.time.time():
             issues.append('expired-policy')
-        if policy.get('exclusive') is not True:
+        if managed_reviews(policy):
+            report['authority'] = 'managed-reviews'
+        if not _authority(policy):
             issues.append('exclusive-control-unverified')
         check(not issues and isinstance(policy['permits'], dict))
-        owners, _ = inventory(api, cfg, root, jobs)
+        owners, ledger = inventory(api, cfg, root, jobs)
+        if 'boards' in policy:
+            report['external_claims'] = sum(1 for (board, task), (status, _) in jobs.items()
+                                            if status in ('ready', 'running', 'review')
+                                            and _key(policy, board, task) not in ledger)
+    except OverCapacity:
+        report['effective'] = 'blocked'
+        issues.append('observed-over-capacity')
+        return report, set()
     except INVALID:
         report['effective'] = 'blocked'
         if not issues:
@@ -65,28 +91,90 @@ def _digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def _scope(policy, board):
+    if 'boards' not in policy:
+        check(board == policy['board'])
+        return board
+    boards = policy['boards']
+    check('board' not in policy and type(boards) is list and board in boards
+          and all(type(b) is str and b for b in boards) and len(boards) == len(set(boards)))
+    scope = [board, sorted(boards)]
+    if managed_reviews(policy):
+        scope.append('managed-reviews')
+    return scope
+
+
+def _key(policy, board, task):
+    return _digest(['review', board, task]) if 'boards' in policy else task
+
+
+def _engineering(policy):
+    return ('boards' in policy and 'authority' not in policy and policy.get('exclusive') is True
+            and policy.get('snapshot_reviews') is True and policy.get('permits') == {}
+            and 'implementation_cost' in policy)
+
+
+def implementation_pin(api, cfg, pin, artifact, writes, reads):
+    """Bind the coordinator's declared resources to this exact staged row."""
+    try:
+        policy = cfg['managed_ready']
+        check(_engineering(policy) and api.time.time() < policy['until'])
+        check(cfg['boards'][pin['board']]['release'] is True and 'coordinator_only' not in pin)
+        check(re.fullmatch('[0-9a-f]{64}', artifact) and 'snapshot' in pin)
+        check(type(writes) in (list, tuple) and type(reads) in (list, tuple) and writes)
+        resources = {}
+        for access, keys in (('write', writes), ('read', reads)):
+            for key in keys:
+                reference(key)
+                check(key not in resources)
+                resources[key] = access
+        scope = _digest(['implementation', _scope(policy, pin['board']), policy['epoch'],
+                         policy['implementation_cost'], pin['digest'], artifact, resources])
+        issued = dict(pin, implementation=dict(artifact=artifact, resources=resources, scope=scope))
+        claim = _claim(policy, issued)
+        plan = Plan(dict(policy=dict(limits=policy['limits']), now=0, steps=[dict(key=pin['task'])],
+                         portfolio=dict(complete=True, as_of=0, active={}, claims={pin['task']: claim})), set())
+        check(plan.reserve(claim) is None)
+        return issued
+    except INVALID as exc:
+        raise ValueError('Expected exclusive portfolio, verified snapshot and exact resource set') from exc
+
+
 def _permit(policy, pin):
+    scope = _scope(policy, pin['board'])
+    if 'implementation' in pin:
+        check(_engineering(policy) and 'review' not in pin and 'coordinator_only' not in pin)
+        item = pin['implementation']
+        check(item['scope'] == _digest(['implementation', scope, policy['epoch'],
+              policy['implementation_cost'], pin['digest'], item['artifact'], item['resources']]))
+        return dict(task=pin['task'], owner=pin['owner'], kind='implementation',
+                    context=_digest(pin['snapshot']), resources=item['resources'],
+                    cost=policy['implementation_cost'], scope=item['scope'])
+    if 'boards' in policy:
+        check('review' in pin and not policy['permits'] and policy.get('snapshot_reviews') is True)
+        check('snapshot' in pin)
     if 'review' not in pin:
         return policy['permits'][pin['digest']]
-    check(pin['digest'] not in policy['permits'] and pin['board'] == policy['board'])
+    check(pin['digest'] not in policy['permits'])
     template = policy['review_template']
     check(set(template) == {'resources', 'cost'})
     review = pin['review']
-    check(review['scope'] == _digest([policy['board'], policy['epoch'], template, pin['digest']]))
+    check(review['scope'] == _digest([_scope(policy, pin['board']), policy['epoch'], template, pin['digest']]))
     return dict(template, task=pin['task'], owner=pin['owner'], kind='review',
-                context=pin['digest'], artifact=review['artifact'], author=review['author'])
+                context=_digest(pin['snapshot']) if 'boards' in policy else pin['digest'],
+                artifact=review['artifact'], author=review['author'])
 
 
 def review_pin(api, cfg, pin, review):
     """Coordinator supplies a verified immutable artifact and its independent author."""
     try:
         policy = cfg['managed_ready']
-        check(policy['exclusive'] is True and type(policy['until']) is int and api.time.time() < policy['until'])
+        check(_authority(policy) and type(policy['until']) is int and api.time.time() < policy['until'])
         reference(policy['epoch'])
         artifact, author = review
         reference(author)
         check(author.casefold() != pin['owner'].casefold())
-        scope = _digest([policy['board'], policy['epoch'], policy['review_template'], pin['digest']])
+        scope = _digest([_scope(policy, pin['board']), policy['epoch'], policy['review_template'], pin['digest']])
         issued = dict(pin, review=dict(author=author, artifact=artifact, scope=scope))
         claim = _claim(policy, issued)
         plan = Plan(dict(policy=dict(limits=policy['limits']), now=0, steps=[dict(key=pin['task'])],
@@ -97,11 +185,20 @@ def review_pin(api, cfg, pin, review):
         raise ValueError('Review requires current authority, independent author and valid read-only template') from exc
 
 
-def verify_pin(api, cfg, pin):
+def verify_pin(api, cfg, pin, root=None):
     try:
-        expected = api.fingerprint(cfg, pin['board'], pin['task'])
+        policy = cfg.get('managed_ready', {})
+        kind = 'implementation' if 'implementation' in pin else 'review'
+        digest = pin[kind]['artifact'] if policy.get('snapshot_reviews') else None
+        expected = api.fingerprint(cfg, pin['board'], pin['task'], root=root,
+                                   coordinator_only=pin.get('coordinator_only') is True, artifact=digest)
         if 'review' in pin:
             expected = review_pin(api, cfg, expected, (pin['review']['artifact'], pin['review']['author']))
+        if 'implementation' in pin:
+            item = pin['implementation']
+            writes = [k for k, v in item['resources'].items() if v == 'write']
+            reads = [k for k, v in item['resources'].items() if v == 'read']
+            expected = implementation_pin(api, cfg, expected, digest, writes, reads)
         check(expected == pin)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError('Invalid reserve') from exc
@@ -158,48 +255,127 @@ def _verify_occupancy(api, boards, jobs):
     check(observed == jobs)
 
 
-def inventory(api, cfg, root, jobs, candidate=None):
+def _validate_managed_envelopes(cfg, policy):
+    """Validate all configured envelopes before any admission, even for idle boards."""
+    occupancy = policy.get('occupancy', {})
+    check(type(occupancy) is dict and occupancy.keys() <= cfg['boards'].keys())
+    claims = {}
+    for board, envelope in occupancy.items():
+        check(type(envelope) is dict and set(envelope) == {'project', 'owner', 'resources', 'cost'})
+        check(envelope['project'] == cfg['boards'][board]['project'] and envelope['owner'] in cfg['staff'])
+        key = _digest(['envelope', board])
+        claims[key] = dict(context=key, resources=envelope['resources'], cost=envelope['cost'])
+    Plan(dict(policy=dict(limits=policy['limits']), now=0, steps=[dict(key=k) for k in claims],
+              portfolio=dict(complete=True, as_of=0, active={}, claims=claims)), set())
+
+
+def _external(api, cfg, policy, board, task, status, owner):
+    """Charge a trusted worst-case workload envelope. Never grant or release work."""
+    check('boards' in policy and owner in cfg['staff'])
+    spec = cfg['boards'][board]
+    envelope = policy['occupancy'][board]
+    check(set(envelope) == {'project', 'owner', 'resources', 'cost'})
+    check(envelope['project'] == spec['project'] and envelope['owner'] == owner)
+    if managed_reviews(policy):
+        check(all(access == 'read' for access in envelope['resources'].values()))
+    with closing(api.connect(spec)) as db:
+        observed = db.execute('SELECT status,assignee,project_id,workspace_kind,workspace_path '
+                              'FROM tasks WHERE id=?', (task,)).fetchone()
+    check(observed == (status, owner, spec['project'], 'dir', spec['workspace']))
+    return dict(context=_digest(['external', board, task]), resources=envelope['resources'],
+                cost=envelope['cost'])
+
+
+def inventory(api, cfg, root, jobs, candidate=None, *, pending=None):
     policy = cfg['managed_ready']
-    check(policy['exclusive'] is True and type(policy['until']) is int)
+    check(_authority(policy) and type(policy['until']) is int)
     check(api.time.time() < policy['until'])
     reference(policy['epoch'])
-    board = policy['board']
-    spec = cfg['boards'][board]
-    check(spec['release'] is True)
+    if 'implementation_cost' in policy:
+        check(_engineering(policy))
+        _validate_managed_envelopes(cfg, policy)
+        sample = dict(context='writer', resources={'workspace': 'write'}, cost=policy['implementation_cost'])
+        probe = Plan(dict(policy=dict(limits=policy['limits']), now=0, steps=[dict(key='writer')],
+                          portfolio=dict(complete=True, as_of=0, active={}, claims={'writer': sample})), set())
+        check(probe.reserve(sample) is None)
+    if 'boards' in policy:
+        check(policy.get('snapshot_reviews') is True)
+        template = policy['review_template']
+        check(set(template) == {'resources', 'cost'} and all(
+            access == 'read' for access in template['resources'].values()))
+        capacity = dict(template, context='template')
+        probe = Plan(dict(policy=dict(limits=policy['limits']), now=0, steps=[dict(key='template')],
+                          portfolio=dict(complete=True, as_of=0, active={}, claims={'template': capacity})), set())
+        check(probe.reserve(capacity) is None)
+        check(set(policy['boards']) == set(cfg['boards']) and not policy['permits'])
+        for board, spec in cfg['boards'].items():
+            _scope(policy, board)
+            check(type(spec['release']) is bool)
+        if managed_reviews(policy):
+            _validate_managed_envelopes(cfg, policy)
+    else:
+        check(cfg['boards'][policy['board']]['release'] is True)
     _verify_occupancy(api, cfg['boards'], jobs)
     ledger = api.read(root / JOURNAL)
+    if pending is not None:
+        check(ledger == pending and candidate is not None)
+        ledger = dict(ledger)
+        del ledger[_key(policy, candidate['board'], candidate['task'])]
     active, owners = {}, Counter()
     for key, entry in ledger.items():
         pin = entry['pin']
-        check(pin['board'] == board and key == pin['task'])
-        status, owner = jobs.get((board, key), (None, None))
+        board, task = pin['board'], pin['task']
+        spec = cfg['boards'][board]
+        _scope(policy, board)
+        check(key == _key(policy, board, task))
+        check(spec['release'] is True or ('boards' in policy and pin.get('coordinator_only') is True))
+        status, owner = jobs.get((board, task), (None, None))
         if status is None:
             with closing(api.connect(spec)) as db:
-                row = db.execute('SELECT status,assignee FROM tasks WHERE id=?', (key,)).fetchone()
+                row = db.execute('SELECT status,assignee FROM tasks WHERE id=?', (task,)).fetchone()
                 check(row == ('done', pin['owner']))
             continue
         check(status in ('running', 'ready') and owner == pin['owner'])
-        check(entry['identity'] == _identity(api, spec, key))
+        check(entry['identity'] == _identity(api, spec, task))
         check(entry['scope'] == _digest([cfg['boards'], cfg['coordinator'], policy['epoch']]))
         claim = _claim(policy, pin)
+        if policy.get('snapshot_reviews'):
+            kind = 'implementation' if 'implementation' in pin else 'review'
+            api.verify_snapshot(root, cfg, board, pin['snapshot'], pin[kind]['artifact'])
         check(entry['permit'] == _digest(_permit(policy, pin)))
         active[key] = claim
         owners[owner] += 1
     for (scope, task), (status, owner) in jobs.items():
         if status in ('ready', 'running', 'review'):
-            check(scope == board and task in active)
+            key = _key(policy, scope, task)
+            if key in ledger:
+                check(key in active and ledger[key]['pin']['board'] == scope)
+            else:
+                # Engineering requires a closed inventory, not an outside-work estimate.
+                check(not _engineering(policy))
+                active[key] = _external(api, cfg, policy, scope, task, status, owner)
+                owners[owner] += 1
+    if managed_reviews(policy):
+        charges = Counter(slots=len(active))
+        for item in active.values():
+            for name, amount in item['cost'].items():
+                check(name != 'slots' and type(amount) is int and amount > 0)
+                charges[name] += amount
+        if any(total > policy['limits'][name] for name, total in charges.items()):
+            raise OverCapacity
     proposals = {}
     if candidate:
-        check(candidate['board'] == board and candidate['task'] not in ledger)
+        proposal = _key(policy, candidate['board'], candidate['task'])
+        check(proposal not in ledger)
         check(mode(cfg) == 'parallel' or not owners[candidate['owner']])
         # The next scan must be able to validate the entire projected portfolio.
         check(len(active) < 256)  # resource_plan.Plan inventory bound, not an owner cap
-        proposals[candidate['task']] = _claim(policy, candidate)
+        proposals[proposal] = _claim(policy, candidate)
     plan = Plan(dict(policy=dict(limits=policy['limits']), now=0,
                      steps=[dict(key=k) for k in proposals],
                      portfolio=dict(complete=True, as_of=0, active=active, claims=proposals)), set())
     if candidate:
-        check(plan.reserve(proposals[candidate['task']]) is None)
+        check(plan.reserve(proposals[proposal]) is None)
     return owners, ledger
 
 
@@ -221,26 +397,36 @@ def reserve(api, cfg, root, pin, *, before_release=None):
         jobs, edges, missing = api.snapshot(cfg)
         check(not missing and not edges.get((pin['board'], pin['task'])))
         _, ledger = inventory(api, cfg, root, jobs, pin)
-        ledger[pin['task']] = dict(pin=pin, identity=_identity(api, spec, pin['task']),
+        claim_id = _key(policy, pin['board'], pin['task'])
+        ledger[claim_id] = dict(pin=pin, identity=_identity(api, spec, pin['task']),
                                    scope=_digest([cfg['boards'], cfg['coordinator'], policy['epoch']]),
                                    permit=_digest(_permit(policy, pin)))
-        verify_pin(api, cfg, pin)
+        verify_pin(api, cfg, pin, root=root)
         check(api.time.time() < policy['until'])
     except INVALID:
         return False
     path = root / JOURNAL
     existed = path.exists()
     api.save(path, ledger)
-    if before_release is not None:
+    if before_release is not None or 'boards' in policy:
         # Still under the coordinator lock. No unblock has been attempted here.
         committed = False
         try:
-            committed = before_release() is True
+            if 'boards' in policy:
+                try:
+                    fresh, deps, unowned = api.snapshot(cfg)
+                    check(not unowned and not deps.get((pin['board'], pin['task'])))
+                    inventory(api, cfg, root, fresh, pin, pending=ledger)
+                    verify_pin(api, cfg, pin, root=root)
+                    check(api.load(root) == cfg and api.time.time() < policy['until'])
+                except INVALID:
+                    return False
+            committed = before_release is None or before_release() is True
         finally:
             if not committed:
                 if api.read(path) != ledger:
                     raise RuntimeError('Claim journal changed; reconcile before admission')
-                del ledger[pin['task']]
+                del ledger[claim_id]
                 if existed or ledger:
                     api.save(path, ledger)
                 else:

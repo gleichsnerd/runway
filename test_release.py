@@ -12,9 +12,9 @@ class Release(unittest.TestCase):
                      'continuity_cli.py', 'rc7_overlap.py', 'provider_recovery.py'):
             self.assertIn(name, build_runtime.FILES)
         root = Path(__file__).resolve().parent
-        self.assertIn('version: 1.1.0-rc.8', (root / 'plugin.yaml').read_text())
+        self.assertIn('version: 1.1.0-rc.9', (root / 'plugin.yaml').read_text())
         self.assertEqual(json.loads((root / 'dashboard/manifest.json').read_text())['version'],
-                         '1.1.0-rc.8')
+                         '1.1.0-rc.9')
 
     def test_packaged_continuity(self):
         import test_initiative_continuity as fixtures

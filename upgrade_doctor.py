@@ -13,7 +13,7 @@ import sys
 
 PROBES = {'1.1.0-rc.3': (None, None), '1.1.0-rc.4': (1, 'consider-blocked'), '1.1.0-rc.5': (1, 'consider-blocked'),
           '1.1.0-rc.6': (1, 'consider-blocked'), '1.1.0-rc.7': (1, 'consider-blocked'),
-          '1.1.0-rc.8': (1, 'consider-blocked')}
+          '1.1.0-rc.8': (1, 'consider-blocked'), '1.1.0-rc.9': (1, 'consider-blocked')}
 DOCS = ('agents', 'planner', 'watch')
 
 
@@ -79,7 +79,7 @@ def _policy(data, flag, requested):
             flag('fixed-owner-cap', source, line, 'A fixed owner limit conflicts with resource-based admission.')
         if data['version'] == '1.1.0-rc.7':
             flag('legacy-cap', 'probe', 0, 'RC7 Managed Ready still caps each specialist at two.')
-    if requested and data['version'] not in ('1.1.0-rc.7', '1.1.0-rc.8'):
+    if requested and data['version'] not in ('1.1.0-rc.7', '1.1.0-rc.8', '1.1.0-rc.9'):
         flag('unsupported-capability', 'probe', 0, 'This target predates Managed Ready admission.')
     return requested
 
@@ -118,7 +118,7 @@ def _activation(data, flag):
         if 'activation' in data:
             raise ValueError
         requested = _policy(data, flag, False)
-        if requested or data['version'] == '1.1.0-rc.8':
+        if requested or data['version'] in ('1.1.0-rc.8', '1.1.0-rc.9'):
             flag('activation-unknown', 'snapshot', 0, 'Supply current Managed Ready activation evidence.')
         return dict(installed=None, configured=None, enabled=None, operationally_verified=False)
     fields = {'target', 'installed', 'configured', 'enabled', 'exclusive', 'isolated',
@@ -196,7 +196,7 @@ def audit(data):
                 if not re.search(r'plannerdecision|contract 1\b', clause):
                     continue
                 legacy = re.search(r'\brc\.?3\b', clause)
-                later = re.match(r'(?:later .*builds only|rc\.?[45678]\b|1\.1\.0-rc\.[45678]\b)', clause)
+                later = re.match(r'(?:later .*builds only|rc\.?[456789]\b|1\.1\.0-rc\.[456789]\b)', clause)
                 if (later or (version != '1.1.0-rc.3' and clause.startswith('require contract 1,'))) and not legacy:
                     if (source == 'planner' and re.search(r'\bcontract 1\b', clause)
                             and 'plannerdecision' in clause and 'require' in clause):
@@ -264,7 +264,7 @@ def _repairs(data, findings):
     version = data['version']
     stop = {'probe-mismatch', 'stale-evidence', 'version-mismatch', 'scope-mismatch',
             'authority', 'target-conflict', 'unsupported-capability'}
-    if version not in ('1.1.0-rc.7', '1.1.0-rc.8') or any(f['code'] in stop for f in findings):
+    if version not in ('1.1.0-rc.7', '1.1.0-rc.8', '1.1.0-rc.9') or any(f['code'] in stop for f in findings):
         return result, changes
     number = int(version[-1])
     for source in ('planner', 'watch'):
@@ -517,7 +517,7 @@ def policy_drift(root, cfg):
     # Presence of a scheduler is optional. Read only; never call the repair path.
     if not (root.parent / 'cron' / 'jobs.json').exists():
         return []
-    report = dict(findings=[], changes=[], version='1.1.0-rc.8',
+    report = dict(findings=[], changes=[], version='1.1.0-rc.9',
                   execution={'configured': cfg.get('execution_mode', 'parallel')})
     notices = set()
     def warn(code, _):
@@ -680,7 +680,17 @@ def _runtime(api, root, cfg):
     if not state['configured']:
         state['enabled'] = False
         if api.ready_gate.mode(cfg) == 'parallel':
-            warn('not-configured', 'Parallel requested; verified resource policy unavailable. Serial only.')
+            eligible = sum(isinstance(spec, dict) and spec.get('release') is True
+                           for spec in cfg['boards'].values())
+            if not eligible:
+                scope = 'No release-enabled board. Keep observe-only boards unchanged.'
+            elif eligible > 1:
+                scope = f'{eligible} release-enabled boards; the coordinator must scope one board.'
+            else:
+                scope = 'The coordinator must verify the release-enabled board.'
+            warn('not-configured', 'Parallel needs a managed_ready policy. ' + scope +
+                 ' Verify exclusive control of promotions, resource limits and isolated claims. '
+                 '--fix cannot grant that authority.')
         if (root / 'ready-claims.json').exists():
             warn('pending-journal', 'Reconcile the retained claim journal before serial admission.')
     elif not isinstance(policy, dict) or type(policy.get('until')) is not int:
@@ -688,7 +698,10 @@ def _runtime(api, root, cfg):
     elif policy['until'] <= api.time.time():
         state['enabled'] = False
         warn('expired-policy', 'The managed admission window has expired.')
-    elif policy.get('exclusive') is not True:
+    elif api.ready_gate.managed_reviews(policy):
+        warn('managed-reviews-only', 'Only managed snapshot reviews are coordinated. '
+             'Outside work is observed, not controlled. Confirm actual worker overlap separately.')
+    elif 'authority' in policy or policy.get('exclusive') is not True:
         state['enabled'] = False
         warn('exclusive-unproved', 'Check exclusive control of competing promotions.')
     else:
@@ -735,7 +748,7 @@ def _runtime(api, root, cfg):
 
 def _replacement(job, role, version):
     if (not _active_job(job) or job.get('owner_plugin') != 'staff-runway' or version not in PROBES
-            or version not in ('1.1.0-rc.7', '1.1.0-rc.8')
+            or version not in ('1.1.0-rc.7', '1.1.0-rc.8', '1.1.0-rc.9')
             or not isinstance(job.get('id'), str) or not job['id']
             or not isinstance(job.get('prompt'), str)
             or len(job['prompt'].encode()) > LIMIT):
@@ -812,7 +825,7 @@ def _select(report, tokens):
         return
     offers = {a['token']: a for a in report.get('adoption', [])}
     if (len(set(tokens)) != len(tokens) or not set(tokens) <= offers.keys()
-            or report.get('version') != '1.1.0-rc.8'):
+            or report.get('version') != '1.1.0-rc.9'):
         raise ValueError
     report['changes'] = [dict(offers[token], code='adopt-scoped-clauses') for token in tokens]
 
@@ -836,9 +849,12 @@ def _current(apply, preview, tokens=()):
         return dict(mode='live', findings=[dict(code='config-unavailable', source='runtime',
                     line=0, suggestion='Check coordinator configuration and permissions.')]), 2
     report, status = _runtime(api, root, cfg)
+    if status == 2:
+        report.update(repair='incomplete', changes=[], adoption=[])
+        return report, status
     _select(report, tokens)
     report['repair'] = 'preview' if preview else 'unchanged' if apply else 'diagnose'
-    if not apply or status == 2 or not report['changes']:
+    if not apply or not report['changes']:
         return report, status
     with api.locked(root):
         if _config(path) != original:
@@ -886,6 +902,17 @@ def _current(apply, preview, tokens=()):
 
 def render(report):
     lines = ['Runway Doctor · ' + report.get('version', 'version unavailable')]
+    repair = report.get('repair')
+    incomplete = any(item['code'] in ('config-unavailable', 'inventory-unavailable')
+                     for item in report['findings'])
+    if incomplete:
+        lines.append('Checks incomplete. No changes made.')
+    elif repair == 'unchanged':
+        lines.append('No changes made. No automatic repairs available.')
+    elif repair == 'preview' and not report.get('changes'):
+        lines.append('Preview: no automatic repairs available.')
+    if not incomplete and repair in ('unchanged', 'applied', 'preview') and report['findings']:
+        lines.append(f"Findings remaining: {len(report['findings'])}")
     if 'execution' in report:
         execution = report['execution']
         lines.append('Execution: {configured} configured, {effective} effective'.format(**execution))
@@ -907,7 +934,7 @@ def render(report):
         for edit in offer['edits']:
             lines.append('  line {line}: - {before}\n            + {after}'.format(**edit))
     changes = report.get('changes', [])
-    if changes:
+    if changes and not incomplete:
         lines.append('Applied:' if report['repair'] == 'applied' else 'Proposed:')
         lines.extend('  {source}: {code}'.format(**change) for change in changes)
         if report['repair'] == 'preview':
